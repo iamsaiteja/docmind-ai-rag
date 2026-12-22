@@ -1,0 +1,33 @@
+name: Self-hosting check
+on:
+  pull_request:
+    paths:
+      - 'compose.yaml'
+      - 'backend/**'
+      - 'frontend/**'
+      - '.github/workflows/self-host.yml'
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build isolated services with no credentials
+        run: |
+          cp backend/.env.example backend/.env
+          docker compose config --quiet
+          docker compose up --build -d
+      - name: Verify UI, API and persistence
+        run: |
+          curl -fsS --retry 20 --retry-delay 2 --retry-all-errors http://localhost:8080/ | grep 'DocMind'
+          curl -fsS --retry 20 --retry-delay 2 --retry-all-errors http://localhost:8080/api/ | grep 'DocMind'
+          login='{"email":"compose@example.com","password":"local-fixture-only"}'
+          curl -fsS -H 'Content-Type: application/json' -d "$login" http://localhost:8080/api/auth/register > /dev/null
+          docker compose up -d --force-recreate --no-deps api
+          curl -fsS --retry 20 --retry-delay 2 --retry-all-errors -H 'Content-Type: application/json' -d "$login" http://localhost:8080/api/auth/login > /dev/null
+          docker compose exec -T api sh -c 'ls /backup/docmind-*.zip'
+      - name: Show service logs on failure
+        if: failure()
+        run: docker compose logs --tail 60

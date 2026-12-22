@@ -1,3 +1,4 @@
+import { Estimates, ShareAnswer } from "./BuilderTools";
 import React, { useState, useRef, useEffect, useCallback } from "react";
 import { AssistantText, MessageActions, Sources } from "./ChatMessages";
 
@@ -129,6 +130,7 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
   const [loading, setLoading] = useState(false);
   const [slowReply, setSlowReply] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [estimates, setEstimates] = useState(false);
   const [attached, setAttached] = useState(workspace.files);
   const [selectedFile, setSelectedFile] = useState(workspace.files.length === 1 ? workspace.files[0] : null);
   const [error, setError] = useState("");
@@ -209,7 +211,7 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
 
   const newChat = useCallback(() => {
     cancelActiveReply();
-    setMessages([]); setChatId(null); setError(""); setAttached([]);
+    setMessages([]); setChatId(null); setError(""); setSelectedFile(null);
     setEditingIdx(null); setSidebarOpen(false);
   }, [cancelActiveReply]);
 
@@ -219,8 +221,8 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
     setChats((prev) => {
       const title = msgs.find((m) => m.role === "user")?.content.slice(0, 40) || "New chat";
       const exists = prev.some((c) => c.id === id);
-      if (exists) return prev.map((c) => (c.id === id ? { ...c, messages: msgs, title: c.title || title } : c));
-      return [{ id, title, messages: msgs, pinned: false }, ...prev];
+      if (exists) return prev.map((c) => (c.id === id ? { ...c, messages: msgs, document: selectedFile, title: c.title || title } : c));
+      return [{ id, title, messages: msgs, document: selectedFile, pinned: false }, ...prev];
     });
     return id;
   };
@@ -233,6 +235,7 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
 
   const loadChat = (c) => {
     cancelActiveReply();
+    setSelectedFile(attached.includes(c.document) ? c.document : null);
     setMessages(c.messages.map((m) => ({ ...m, animate: false, streaming: false })));
     setChatId(c.id); setError(""); setSidebarOpen(false); setEditingIdx(null);
   };
@@ -246,9 +249,17 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
     setChats((p) => p.map((c) => c.id === id ? { ...c, pinned: !c.pinned } : c));
   };
   const clearAll = () => { setChats([]); newChat(); setShowSettings(false); };
-  const removeAttached = (name) => {
-    setAttached((files) => files.filter((file) => file !== name));
-    setSelectedFile((selected) => selected === name ? null : selected);
+  const removeAttached = async (name) => {
+    if (loading || uploading || !window.confirm("Delete " + name + " from your search index? Existing chats and backups will retain their copies.")) return;
+    setUploading(true);
+    setError("");
+    try {
+      await api.delete("/documents", { params: { filename: name } });
+      setAttached(files => files.filter(file => file !== name));
+      setSelectedFile(selected => selected === name ? null : selected);
+    } catch (err) {
+      setError(err.response?.data?.detail || "Could not delete the file.");
+    } finally { setUploading(false); }
   };
 
   // Export current chat as Markdown
@@ -739,11 +750,14 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
                         }
                         {!m.isError && !m.streaming && <Sources sources={m.sources} t={t} />}
                         {!m.isError && !m.streaming && !m.animate && !loading && (
+                          <>
+                          <ShareAnswer text={m.content} />
                           <MessageActions
                             content={m.content}
                             onRegenerate={() => regenerate(i)}
                             t={t}
                           />
+                          </>
                         )}
                       </div>
                     </div>
@@ -784,14 +798,19 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
         {/* Composer */}
         <div className="shrink-0 px-3 md:px-5 pb-3 md:pb-5 pt-2">
           <div className="max-w-3xl mx-auto">
+            {estimates && <Estimates api={api} close={() => setEstimates(false)} />}
+            {!guest && <div className="flex items-center justify-between gap-2 pb-2 text-xs">
+              <span className="truncate text-ink/70">{selectedFile ? "Searching · " + selectedFile : attached.length ? "Search all files · tap a name to focus" : "Your documents"}</span>
+              <button className="shrink-0 border border-ink/20 px-3 py-2 rounded-xl font-semibold" onClick={() => setEstimates(true)}>BOQ &amp; Excel</button>
+            </div>}
             {(attached.length > 0 || uploading || error) && (
-              <div className="flex flex-wrap gap-2 items-center mb-2 px-1">
+              <div className="flex flex-wrap gap-2 items-center mb-2 px-1 max-h-24 overflow-auto">
                 {attached.map((name) => (
                   <span key={name} className={`inline-flex items-center gap-1.5 text-[12px] glass-light border px-2.5 py-1 rounded-lg ${selectedFile === name ? "border-brand text-brand" : "border-ink/10 text-ink/70"}`}>
                     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><path d="M14 2v6h6"/></svg>
                     <button className="truncate max-w-[120px] md:max-w-[160px]" title={name} aria-pressed={selectedFile === name}
                       onClick={() => setSelectedFile(selectedFile === name ? null : name)}>{name}</button>
-                    <button onClick={() => removeAttached(name)} className="ml-0.5 text-ink/70 hover:text-brand transition" aria-label={`Hide ${name}`}>
+                    <button onClick={() => removeAttached(name)} className="ml-0.5 text-ink/70 hover:text-brand transition" disabled={loading || uploading} aria-label={`Delete ${name}`} title="Delete file">
                       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M18 6L6 18M6 6l12 12"/></svg>
                     </button>
                   </span>

@@ -1,0 +1,8 @@
+.env*
+*.sqlite3*
+.venv
+__pycache__
+.pytest_cache
+chroma_db
+backups
+*.zip

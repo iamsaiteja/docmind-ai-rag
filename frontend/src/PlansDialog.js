@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import axios from "axios";
 import { API } from "./apiClient";
 
+const whatsapp = process.env.REACT_APP_WHATSAPP_NUMBER || "";
 const action = "rounded-lg border border-white/20 px-3 py-2 text-sm hover:bg-white/10 disabled:opacity-50";
 
 export default function PlansDialog({ api, close, signIn }) {
@@ -28,6 +29,17 @@ export default function PlansDialog({ api, close, signIn }) {
       .catch((err) => { if (!axios.isCancel(err)) setError("Could not load plans. Please reopen this screen."); });
     return () => controller.abort();
   }, [api]);
+
+  async function checkout() {
+    setBusy(true);
+    setError("");
+    try {
+      const { data } = await api.post("/billing/link");
+      window.location.assign(data.url);
+    } catch (err) {
+      setError(err.response?.data?.detail || "Could not start checkout.");
+    } finally { setBusy(false); }
+  }
 
   async function requestUpgrade() {
     setBusy(true);
@@ -66,12 +78,22 @@ export default function PlansDialog({ api, close, signIn }) {
           ))}
         </div>
         {plan?.tier === "pro" ? <p>Pro is active until {new Date(plan.paid_until * 1000).toLocaleDateString()}.</p>
+          : plan && catalog.checkout ? <>
+            <p className="text-sm mb-2">{catalog.checkout === "test" ? "Test mode only. No real payment or Pro activation." : "One payment for 30 days. Reopen Plans after payment to check activation."}</p>
+            <button className={action} disabled={busy} onClick={checkout}>{catalog.checkout === "test" ? "Test Razorpay checkout" : "Pay ₹600 with Razorpay"}</button>
+          </>
           : plan?.requested_at ? <p role="status">Upgrade requested. The DocMind admin will activate Pro after confirming payment.</p>
           : plan ? <>
             <p className="mb-2 text-sm text-white/70">The DocMind admin confirms payment and activates Pro manually.</p>
             <button className={action} disabled={busy} onClick={requestUpgrade}>{busy ? "Requesting…" : "Request Pro upgrade"}</button>
           </> : <button className={action} onClick={signIn}>Sign in to request Pro</button>}
       </>}
+      {/^[1-9][0-9]{7,14}$/.test(whatsapp) && (
+        <a className="mt-4 block text-sm underline" target="_blank" rel="noreferrer"
+          href={"https://wa.me/" + whatsapp + "?text=" + encodeURIComponent("Hi, can I book a DocMind demo for my team?")}>
+          Ask about a team demo on WhatsApp
+        </a>
+      )}
       {!catalog && !error && <p className="my-3">Loading plans…</p>}
       {error && <p className="my-3 text-rose-300" role="alert">{error}</p>}
     </dialog>

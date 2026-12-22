@@ -1,3 +1,4 @@
+import { Recovery } from "./BuilderTools";
 import React, { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import axios from "axios";
 import { API, API_TIMEOUT, authenticatedApi } from "./apiClient";
@@ -5,7 +6,7 @@ import App from "./App";
 import PlansDialog from "./PlansDialog";
 
 const TOKEN_KEY = "docmind-account-token";
-const freeHostingNotice = "Free hosting uses temporary storage. A server restart clears accounts, saved chats, and uploaded documents.";
+const freeHostingNotice = process.env.REACT_APP_DURABLE === "yes" ? "Upload only files you are authorized to process with Gemini." : "Free hosting uses temporary storage. A server restart clears accounts, saved chats, and uploaded documents.";
 const button = "rounded-lg border border-white/20 px-3 py-2 text-sm hover:bg-white/10 disabled:opacity-50";
 const field = "mt-1 w-full rounded-xl border border-rose-200 bg-white px-3 py-2.5 text-ink outline-none focus:border-brand focus:ring-2 focus:ring-brand/20";
 const action = "min-h-11 rounded-xl px-4 py-2.5 text-sm font-semibold transition-colors disabled:cursor-wait disabled:opacity-65";
@@ -186,6 +187,7 @@ export default function AccountGate() {
     }
   }
 
+  if (!session && mode === "forgot") return <Recovery close={() => setMode("login")} />;
   if (workspace && admin) return <AdminUsers api={api} close={() => window.location.reload()} />;
   const plansDialog = showPlans && <PlansDialog api={api} close={() => setShowPlans(false)} signIn={() => {
     if (workspace?.profile.role === "guest") leave();
@@ -220,6 +222,8 @@ export default function AccountGate() {
                 : (pending === "/auth/register" ? "Creating account…" : "Create account")}
             </button>
           </form>
+          {mode === "login" && <button className="py-2 text-sm text-brand font-semibold" disabled={!!pending}
+            onClick={() => { setError(""); setMode("forgot"); }}>Forgot password?</button>}
           {firebaseConfigured && <Suspense fallback={null}>
             <FirebaseSignIn pending={pending} setPending={setPending} clearError={() => setError("")}
               exchange={enterFirebase} apiError={errorMessage} actionClass={action} />

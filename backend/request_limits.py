@@ -1,4 +1,6 @@
 """Bound expensive requests and keep API responses out of shared caches."""
+import asyncio
+import time
 from threading import BoundedSemaphore
 
 from starlette.datastructures import MutableHeaders
@@ -10,7 +12,12 @@ class RequestLimits:
         self.app = app
         auth = BoundedSemaphore(12)
         answers = BoundedSemaphore(4)
+        self.waiting = BoundedSemaphore(100)
         self.limits = {
+            '/auth/forgot': auth,
+            '/auth/reset': auth,
+            '/boq': BoundedSemaphore(2),
+            '/billing/link': BoundedSemaphore(4),
             '/auth/login': auth,
             '/auth/register': auth,
             '/auth/firebase': auth,
@@ -18,6 +25,22 @@ class RequestLimits:
             '/ask': answers,
             '/ask-stream': answers,
         }
+
+    async def admit(self, limit, path):
+        if limit.acquire(blocking=False):
+            return True
+        if path not in ('/ask', '/ask-stream') or not self.waiting.acquire(blocking=False):
+            return False
+        try:
+            # Absorb short bursts without occupying any FastAPI thread pool slots.
+            until = time.monotonic() + 3
+            while time.monotonic() < until:
+                await asyncio.sleep(.02)
+                if limit.acquire(blocking=False):
+                    return True
+            return False
+        finally:
+            self.waiting.release()
 
     async def __call__(self, scope, receive, send):
         if scope['type'] != 'http':
@@ -31,7 +54,7 @@ class RequestLimits:
 
         path = scope['path'].rstrip('/')
         limit = self.limits.get(path) if scope['method'] == 'POST' else None
-        if limit is not None and not limit.acquire(blocking=False):
+        if limit is not None and not await self.admit(limit, path):
             response = JSONResponse(
                 {'detail': 'DocMind is busy. Please try again in a few seconds.'},
                 status_code=503,

@@ -2,6 +2,15 @@
 
 Upload a PDF or image, ask questions, and get streamed answers with source references. DocMind uses React, FastAPI, ChromaDB, and Gemini. [Current public demo](https://docmind-mocha.vercel.app/)
 
+## Builder tools and self-hosting
+
+Start with the [self-hosting guide](SELF_HOSTING.md) for the Compose setup, backups, recovery, optional payments and evaluation.
+
+- Select a file to focus search. New chat resets focus to all files in your account. Returning to a chat restores its selection when available. Deleting a file removes all indexed chunks for that filename after confirmation. Chat copies and snapshots have a separate lifecycle.
+- New uploads reject duplicate filenames or identical file bytes within your account. Older files have no content digest until re-uploaded. Hybrid search combines keyword and vector evidence. Weak matches can return a no-evidence response.
+- Open **BOQ & Excel** after signing in. Download the sample, replace its rows with plain values, calculate totals and export the comparison. Enter one supplier per row with item, unit, quantity and INR rate. Totals round each line to the nearest paise. A winner is shown only for identical sets of items, units and quantities. Check taxes, freight and specifications separately. The workbook is processed independently of the AI index.
+- Share short answers on WhatsApp after review. Configure the optional team demo link in the self-hosted build.
+
 ## Access
 
 | Role | Features |
@@ -18,7 +27,7 @@ Uploaded files are processed in memory. The index persists extracted text, image
 
 Signed-in accounts start on Free. Free allows 10 questions and 3 PDFs per day, 1 PDF per upload, and up to 1,000 indexed text chunks. Pro costs ₹600 for 30 days and allows 100 questions and 25 PDFs per day, 5 PDFs per upload, and 5,000 indexed text chunks. Both plans include private PDFs and saved chats. Shared service quotas also apply.
 
-Users request Pro in **Plans**. Requests appear first in the **Admin** dashboard. After receiving and confirming payment outside DocMind, select **Activate Pro**. DocMind records the expiration date. The account returns to Free after 30 days and keeps its previously indexed PDFs and chat history. Payment collection and automatic renewal require a separate integration.
+With online checkout disabled, users request Pro in **Plans**. Requests appear first in the **Admin** dashboard. After receiving and confirming payment outside DocMind, select **Activate Pro**. DocMind records the expiration date. The account returns to Free after 30 days and keeps its previously indexed PDFs and chat history. Optional Razorpay checkout supports single payments with verified webhooks. Automatic renewal is not included.
 
 ## Local setup
 
@@ -36,7 +45,7 @@ Set `CORS_ORIGINS` to the exact HTTPS frontend origin and configure the frontend
 
 In the running backend shell, from the directory containing `accounts.py`, run `python accounts.py` to create the admin account on the persistent database. The password prompts are hidden. Use a separate admin email if that address already has a registered account. Sign in with the admin account and open **Admin** in the header.
 
-The current beta uses email addresses supplied during registration. Email verification and self-service password recovery are future work. The API enforces daily quotas for guest starts, authentication, questions, and upload requests. Configure provider quotas and gateway request-size limits before broad rollout. Counts start with the new deployment's database.
+The current beta uses email addresses supplied during registration. Email verification is still pending. Self-service password recovery for regular email accounts requires SMTP configuration. The API enforces daily quotas for guest starts, authentication, questions, and upload requests. Configure provider quotas and gateway request-size limits before broad rollout. Counts start with the new deployment's database.
 
 ## Google sign-in
 
