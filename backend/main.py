@@ -1,4 +1,5 @@
 """Session-isolated document assistant. Provider calls are lazy and mockable."""
+import asyncio
 import hashlib
 import io
 import json
@@ -7,7 +8,9 @@ import os
 import re
 import secrets
 import sqlite3
+from contextlib import asynccontextmanager, suppress
 from functools import lru_cache
+from time import perf_counter
 from pathlib import PurePosixPath
 from threading import Lock
 from typing import Literal
@@ -49,7 +52,30 @@ ROMAN_TELUGU = re.compile(
 index_lock = Lock()
 collection_init_lock = Lock()
 ALLOWED_MODELS = {'gemini-2.5-flash', 'gemini-2.5-flash-lite'}
-app = FastAPI(title='DocMind document assistant', lifespan=backups.lifespan_for(lambda: get_collection(), index_lock))
+def warm_index():
+    """Prepare local imports and the index without consuming quota or sending content."""
+    try:
+        get_collection()
+        if os.getenv('GEMINI_API_KEY'):
+            get_embeddings()
+            generation_client()
+    except Exception as error:
+        logger.warning('Index warmup deferred (%s)', type(error).__name__)
+
+
+@asynccontextmanager
+async def lifespan(app):
+    async with backups.lifespan_for(lambda: get_collection(), index_lock)(app):
+        warmup = asyncio.create_task(asyncio.to_thread(warm_index))
+        try:
+            yield
+        finally:
+            warmup.cancel()
+            with suppress(asyncio.CancelledError):
+                await warmup
+
+
+app = FastAPI(title='DocMind document assistant', lifespan=lifespan)
 app.add_middleware(RequestLimits)
 app.add_middleware(CORSMiddleware,
     allow_origins=os.getenv('CORS_ORIGINS', 'http://localhost:3000,https://docmind-mocha.vercel.app').split(','),
@@ -236,8 +262,21 @@ def remove_document(filename: str, session=Depends(require_account)):
     return {'deleted': filename}
 
 
+def embed_chunks(chunks):
+    """Embed repeated paragraphs once per request, retaining every page and offset."""
+    texts = [body for body, _ in chunks]
+    unique = list(dict.fromkeys(texts))
+    vectors = {}
+    for offset in range(0, len(unique), 50):
+        batch = unique[offset:offset + 50]
+        response = get_embeddings().embed_documents(batch)
+        vectors.update(zip(batch, response, strict=True))
+    return [vectors[text] for text in texts]
+
+
 @app.post('/upload-pdf')
 def upload_pdf(files: list[UploadFile] = File(...), session=Depends(require_account)):
+    started = perf_counter()
     owner = session['owner']
     limits = plan_limits(session)
     max_files = limits['files_per_upload']
@@ -264,6 +303,7 @@ def upload_pdf(files: list[UploadFile] = File(...), session=Depends(require_acco
         raise HTTPException(503, 'Document storage is unavailable.') from error
     reject_duplicates(stored, pending)
     limit_uploads(session, len(pending))
+    extracting = perf_counter()
     chunks, uploaded = [], []
     for filename, data, media_type, digest in pending:
         if media_type:
@@ -283,10 +323,9 @@ def upload_pdf(files: list[UploadFile] = File(...), session=Depends(require_acco
     try:
         if len(stored['ids']) + len(chunks) > limits['chunks']:
             raise HTTPException(413, 'Account document limit reached.')
-        embeddings = []
-        for offset in range(0, len(chunks), 50):
-            batch = [text for text, _ in chunks[offset:offset + 50]]
-            embeddings.extend(get_embeddings().embed_documents(batch))
+        embedding = perf_counter()
+        embeddings = embed_chunks(chunks)
+        storing = perf_counter()
         with index_lock:
             existing = collection.get(where={'owner': owner}, include=['metadatas'])
             reject_duplicates(existing, pending)
@@ -300,6 +339,11 @@ def upload_pdf(files: list[UploadFile] = File(...), session=Depends(require_acco
     except Exception as error:
         logger.warning('Document indexing failed (%s)', type(error).__name__)
         raise HTTPException(502, 'Document indexing failed. Please retry.')
+    finished = perf_counter()
+    logging.getLogger('uvicorn.error').info(
+        'Indexing files=%d chunks=%d prepare=%.2fs extract=%.2fs embed=%.2fs store=%.2fs total=%.2fs',
+        len(pending), len(chunks), extracting - started, embedding - extracting,
+        storing - embedding, finished - storing, finished - started)
     return {'message': 'Files indexed privately for your account', 'files': uploaded}
 
 
