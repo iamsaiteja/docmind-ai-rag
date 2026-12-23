@@ -18,3 +18,13 @@ test("filter duplicate and link questions and provide relevant local alternative
   expect(nextQuestions({questions: ["Price?", "Price?", "https://fake.test?"]}, "", "en")).toEqual(["Price?"]);
   expect(nextQuestions({content: "The total is ₹400"}, "", "en")[0]).toMatch(/total/);
 });
+
+test("missing model questions use the subject, source and current language", () => {
+  const demo = {content: "You can borrow three books.", sources: [{source: "Sample library guide", page: 1}]};
+  const questions = nextQuestions(demo, "How many books can I borrow?", "en");
+  expect(questions).toHaveLength(3);
+  expect(questions[0]).toMatch(/keep the books/);
+  expect(questions).not.toContain("How many books can I borrow?");
+  expect(nextQuestions({content: "Use concrete."}, "foundation ela cheyali?", "en")[0]).toMatch(/foundation gurinchi/);
+  expect(nextQuestions({content: "Photosynthesis", sources:[{page:8}]}, "Summarize this file", "en")[1]).toMatch(/page 8/);
+});
