@@ -3,10 +3,10 @@
 @tailwind utilities;
 
 :root {
-  --brand: 190 18 60;
+  --brand: 12 104 108;
   --paper: 255 255 255;
-  --page: 255 241 243;
-  --ink: 45 23 33;
+  --page: 243 248 250;
+  --ink: 19 44 62;
   color-scheme: light;
 }
 

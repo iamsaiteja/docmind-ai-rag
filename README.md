@@ -59,6 +59,13 @@ In the running backend shell, from the directory containing `accounts.py`, run `
 
 The current beta uses email addresses supplied during registration. Email verification is still pending. Self-service password recovery for regular email accounts requires SMTP configuration. The API enforces daily quotas for guest starts, authentication, questions, and upload requests. Configure provider quotas and gateway request-size limits before broad rollout. Counts start with the new deployment's database.
 
+## Mobile chat and preferences
+
+- Choose a photo, camera capture or PDFs from **+**. Upload progress covers data transfer. Reading the file includes text extraction, visual recognition where needed, and indexing for search. The API prepares its clients at startup and embeds identical chunks once per upload while retaining the page references. A sleeping host or a scanned document can still take longer.
+- When a file is ready, Send works with an empty message. It requests a summary of the selection or a description of a selected image. Select a file to narrow the search. A follow-up under the latest answer fills the draft for review before sending.
+- **Settings → Personalize replies** enables style and language defaults and coarse interests inferred from repeated questions in this account's recent chats. Turn this off to omit these hints. Chat deletion removes that chat from the inference. Only validated category names are added to the model request for this feature. No model weights are trained. Settings are per account in this browser.
+- **Keep me signed in with Google** lets Firebase remember the identity in the same browser and site. The API verifies a fresh Firebase ID token when reopening a workspace. Turn it off on shared devices. Logout removes the remembered sign-in. Clearing browser data or losing Google authorization may require signing in again. Signing in again after temporary storage resets opens a new, empty workspace.
+
 ## Google sign-in
 
 1. Create or select a Firebase project, register a web app, enable **Google** in Firebase Authentication, and add the frontend hostname under **Authorized domains**. For the public demo, use `docmind-mocha.vercel.app`.

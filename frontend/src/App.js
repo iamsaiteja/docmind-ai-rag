@@ -1,6 +1,7 @@
+import { nextQuestions, preferences } from "./conversation";
 import { uploadFiles } from "./uploads";
 import { Estimates, ShareAnswer } from "./BuilderTools";
-import React, { useState, useRef, useEffect, useCallback } from "react";
+import React, { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import { AssistantText, MessageActions, Sources } from "./ChatMessages";
 
 import { API } from "./apiClient";
@@ -13,6 +14,7 @@ const SLOW_REPLY_NOTICE = 5_000;
 ════════════════════════════════════════════════════════ */
 const STRINGS = {
   en: {
+    reading: "Reading file…", filePrompt: "Summarize this file and highlight the most useful details.", imagePrompt: "Describe this image and explain the visible text.", filesPrompt: "Summarize the uploaded files, with the key points for each.", sendHint: "Ask or send for a summary", related: "Related questions", readyAsk: "Ready to ask", sendSummary: "Send to summarize", sendImage: "Send to explain photo", preparingHint: "Preparing your file for questions…",
     camera: "Take photo", gallery: "Photos & images", pdfs: "PDF files", preparing: "Preparing", sending: "Uploading", ready: "Ready", failed: "Failed", waiting: "Waiting", multiple: "Select multiple files", removing: "Removing…",
     send: "Send message", newChat: "New chat", searchChats: "Search chats", recent: "Recent",
     pinned: "Pinned", noConvos: "No conversations yet", noMatches: "No matches",
@@ -42,6 +44,7 @@ const STRINGS = {
     typeMore: "Tip: Shift+Enter for newline · Ctrl+K new chat · Ctrl+B toggle sidebar",
   },
   te: {
+    reading: "File chaduvuthunna…", filePrompt: "Ee file summary simple ga cheppu.", imagePrompt: "Ee image lo em undo, text kuda vivarinchu.", filesPrompt: "Anni files summary okkoti separate ga cheppu.", sendHint: "Question adugu leda Send nokku", related: "Inka em adagachu?", readyAsk: "File ready", sendSummary: "Summary kosam Send nokku", sendImage: "Photo vivarala kosam Send nokku", preparingHint: "Questions kosam file ready chesthunna…",
     camera: "Photo teeyi", gallery: "Gallery photos", pdfs: "PDF files", preparing: "Ready chesthunna", sending: "Upload avuthundi", ready: "Ready", failed: "Fail ayyindi", waiting: "Waiting", multiple: "Okesari ekkuva files select cheyochu", removing: "Remove chesthunna…",
     send: "Message pampu", newChat: "Kotha chat", searchChats: "Chats vethukko", recent: "Recent",
     pinned: "Pinned", noConvos: "Inka conversations ledhu", noMatches: "Em dorakaledhu",
@@ -71,6 +74,7 @@ const STRINGS = {
     typeMore: "Tip: Shift+Enter new line · Ctrl+K kotha chat · Ctrl+B sidebar",
   },
   hi: {
+    reading: "File padh raha hoon…", filePrompt: "Is file ki summary batao.", imagePrompt: "Is tasveer aur iske text ko samjhao.", filesPrompt: "Har file ki summary alag se batao.", sendHint: "Sawaal likhein ya Send dabayein", related: "Aur sawaal", readyAsk: "File taiyaar hai", sendSummary: "Summary ke liye Send dabayein", sendImage: "Photo ke liye Send dabayein", preparingHint: "Sawaalon ke liye file taiyaar ho rahi hai…",
     camera: "Photo lein", gallery: "Gallery se chunen", pdfs: "PDF files", preparing: "Taiyaar", sending: "Upload ho raha hai", ready: "Taiyaar hai", failed: "Fail hua", waiting: "Ruki hui", multiple: "Ek saath kai files chunein", removing: "Hata rahe hain…",
     send: "Message bhejein", newChat: "Nayi chat", searchChats: "Chats khojo", recent: "Recent",
     pinned: "Pinned", noConvos: "Abhi koi conversations nahi", noMatches: "Kuch nahi mila",
@@ -107,26 +111,25 @@ const LANGS = [
   { value: "hi", label: "हिन्दी" },
 ];
 
-const LS = {
-  chats: "rag_chats",
-  lang: "dm_lang",
-  name: "dm_user_name",
-  model: "dm_model",
-};
-
 /* ════════════════════════════════════════════════════════
    MAIN APP
 ════════════════════════════════════════════════════════ */
 export default function App({ token, api, workspace, onExit, leaving, onPlans, onAdmin, reload, storageNotice }) {
   const guest = workspace.profile.role === "guest";
-  /* ── persistent prefs (localStorage) ─────────────────── */
-  const [lang, setLang] = useState(() => localStorage.getItem(LS.lang) || "en");
+  const scope = !guest && workspace.profile.id ? "dm.settings." + workspace.profile.id : null;
+  const [defaults] = useState(() => {
+    try { return (scope && JSON.parse(localStorage.getItem(scope))) || {}; }
+    catch { return {}; }
+  });
+  const [lang, setLang] = useState(defaults.lang || "en");
   const [userName, setUserName] = useState(() => guest ? "Guest" : workspace.profile.email);
-  const [model, setModel] = useState(() => localStorage.getItem(LS.model) || "gemini-2.5-flash-lite");
+  const [model, setModel] = useState(defaults.model || "gemini-2.5-flash-lite");
+  const [personalize, setPersonalize] = useState(!guest && defaults.personalize !== false);
+  const [style, setStyle] = useState(defaults.style || "auto");
   const t = STRINGS[lang] || STRINGS.en;
-
-  useEffect(() => { localStorage.setItem(LS.lang, lang); }, [lang]);
-  useEffect(() => { localStorage.setItem(LS.model, model); }, [model]);
+  useEffect(() => {
+    if (scope) localStorage.setItem(scope, JSON.stringify({ lang, model, personalize, style }));
+  }, [scope, lang, model, personalize, style]);
 
   /* ── chat state ─────────────────────────────────────── */
   const [question, setQuestion] = useState("");
@@ -155,6 +158,8 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
   const [error, setError] = useState("");
   const [listening, setListening] = useState(false);
   const [chats, setChats] = useState(workspace.chats);
+  const hints = useMemo(() => personalize ? preferences(chats, lang, style) : null,
+    [chats, lang, style, personalize]);
   const savedChats = useRef(workspace.chats);
   const revision = useRef(workspace.revision);
   const saving = useRef(false);
@@ -341,6 +346,7 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
       body: JSON.stringify(payload),
       signal: controller.signal,
     });
+    if (res.status === 401) window.dispatchEvent(new Event("docmind-session-ended"));
     if ([404, 405, 501].includes(res.status)) throw new Error("no-stream");
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
@@ -352,6 +358,7 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
     const decoder = new TextDecoder();
     let buf = "", content = "", sources = [];
     const steps = [];
+    let questions = [];
     streamRef.current = { content: "", sources: [] };
     let complete = false;
 
@@ -382,6 +389,8 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
             content += data.text;
             streamRef.current = { content, sources, steps };
             setMessages([...base, { role: "assistant", content, sources, steps, streaming: true }]);
+          } else if (data.type === "suggestions") {
+            questions = data.questions || [];
           } else if (data.type === "done") {
             complete = true;
             break;
@@ -395,13 +404,13 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
     }
 
     if (!complete || !content.trim()) throw new Error("incomplete-stream");
-    const final = [...base, { role: "assistant", content, sources, steps, animate: false }];
+    const final = [...base, { role: "assistant", content: content.trimEnd(), sources, steps, questions, animate: false }];
     if (abortRef.current === controller) setMessages(final);
     return final;
   };
 
   const ask = async (preset, startMessages) => {
-    const q = (preset ?? question).trim();
+    const q = (preset ?? question).trim() || defaultQuestion;
     if (!q || uploading || loading || abortRef.current) return;
 
     // Light haptic on mobile
@@ -443,7 +452,8 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
       .filter((m) => !m.isError && m.content)
       .slice(-8)
       .map((m) => ({ role: m.role, content: m.content.slice(0, 12000) }));
-    const payload = { question: q, model, history, document: selectedFile, agent: agent && !guest };
+    const payload = { question: q, model, history, document: selectedFile, agent: agent && !guest,
+      follow_ups: true, preferences: hints, overview: q === defaultQuestion && Boolean(defaultQuestion) };
 
     try {
       let final;
@@ -461,7 +471,7 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
           { signal: controller.signal, ...(payload.agent ? { timeout: 210000 } : {}) }
         );
         if (data.error || !data.answer?.trim()) throw new Error(data.error || "empty-reply");
-        final = [...base, { role: "assistant", content: data.answer, sources: data.sources || [], steps: data.steps || [] }];
+        final = [...base, { role: "assistant", content: data.answer, sources: data.sources || [], steps: data.steps || [], questions: data.questions || [] }];
         if (abortRef.current === controller) setMessages(final);
       }
       if (abortRef.current === controller) saveChat(final);
@@ -564,9 +574,13 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
   const sortedChats = [...filtered].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
   const pinnedChats = sortedChats.filter((c) => c.pinned);
   const otherChats = sortedChats.filter((c) => !c.pinned);
+  const focus = selectedFile || (attached.length === 1 ? attached[0] : null);
+  const imageFocus = focus && /\.(png|jpe?g|webp)$/i.test(focus);
+  const defaultQuestion = guest || !attached.length ? "" : imageFocus ? t.imagePrompt : focus ? t.filePrompt : t.filesPrompt;
+  const quickSend = !question.trim() && Boolean(defaultQuestion);
   const samples = guest
     ? ["When does the library open?", "How many books can I borrow?", "How do I get a library card?"]
-    : [t.summarize, t.explainEli5, t.listKeyPoints];
+    : [imageFocus ? t.imagePrompt : t.summarize, t.explainEli5, t.listKeyPoints];
 
   /* ════════════════════════════════════════════════════
      RENDER
@@ -713,9 +727,9 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
           </select>
         </header>
 
-        {!guest && <p className="border-b border-ink/10 px-4 py-2 text-sm text-ink/80">{storageNotice}</p>}
+        {!guest && storageNotice && <p className="border-b border-ink/10 bg-paper px-4 py-1.5 text-xs text-ink/75">{storageNotice}</p>}
         {guest && <p className="px-4 py-2 text-sm text-ink/70">Guest demo · 5 questions about the sample library guide. Sign in to upload PDFs or images and save chats.</p>}
-        {saveError && <p className="px-4 py-2 text-sm text-rose-300" role="alert">
+        {saveError && <p className="px-4 py-2 text-sm text-teal-800" role="alert">
           {typeof saveError === "string" ? saveError : "Chat save failed."}{" "}
           <button className="underline" onClick={reload}>Reload saved history</button>
         </p>}
@@ -725,15 +739,15 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
           <div className="max-w-5xl mx-auto px-4 md:px-5 py-6 md:py-8">
 
             {messages.length === 0 && !loading ? (
-              <div className="flex flex-col items-center justify-center text-center mt-16 md:mt-24 px-4">
+              <div className="flex flex-col items-center justify-center text-center mt-2 sm:mt-16 md:mt-24 px-1 sm:px-4">
                 <div className="w-14 h-14 rounded-2xl glossy-icon flex items-center justify-center text-ink text-2xl font-bold mb-5">D</div>
-                <h1 className="text-2xl md:text-4xl font-semibold tracking-tight shimmer-text">{t.howCanIHelp}</h1>
-                <p className="text-ink/70 mt-2 text-sm">{guest ? "Try a question about the sample library guide." : "Upload a PDF or image to ask questions about it."}</p>
-                {!guest && <button onClick={() => fileRef.current?.click()} disabled={uploading}
+                <h1 className="text-2xl md:text-4xl font-semibold tracking-tight shimmer-text">{defaultQuestion ? t.readyAsk : t.howCanIHelp}</h1>
+                <p className="text-ink/70 mt-2 text-sm">{guest ? "Try a question about the sample library guide." : defaultQuestion ? (imageFocus ? t.sendImage : t.sendSummary) : "Upload a PDF or image to ask questions about it."}</p>
+                {!guest && !attached.length && <button onClick={() => fileRef.current?.click()} disabled={uploading}
                   className="glossy-btn mt-5 rounded-xl px-5 py-2.5 text-sm font-semibold">
                   {t.uploadFile}
                 </button>}
-                <div className="flex flex-wrap justify-center gap-2 mt-6 max-w-md">
+                <div className="flex flex-wrap justify-center gap-2 mt-4 max-w-md">
                   {samples.map((s) => (
                     <button key={s} onClick={() => setQuestion(s)}
                       className="px-3.5 py-2 rounded-xl glass-light water-input text-[13px] md:text-sm text-ink/80 hover:text-ink/90 hover:bg-ink/[0.06] transition">
@@ -806,6 +820,20 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
                         {!m.isError && !m.streaming && <Sources sources={m.sources} t={t} />}
                         {!m.isError && !m.streaming && !m.animate && !loading && (
                           <>
+                          {i === messages.length - 1 && m.content && (
+                            <section aria-label={t.related} className="my-3">
+                              <h3 className="text-xs font-semibold mb-1.5 text-ink/70">{t.related}</h3>
+                              <div className="flex flex-col gap-1.5 items-start">
+                                {nextQuestions(m, messages[i - 1]?.content || "", lang).map(q => (
+                                  <button type="button" key={q} disabled={uploading}
+                                    className="rounded-xl bg-paper border border-brand/20 px-3 py-2 text-left text-sm text-brand hover:bg-brand/10 max-w-full break-words"
+                                    onClick={() => { setQuestion(q); textareaRef.current?.focus(); }}>
+                                    {q} <span aria-hidden="true">↗</span>
+                                  </button>
+                                ))}
+                              </div>
+                            </section>
+                          )}
                           <ShareAnswer text={m.content} />
                           <MessageActions
                             content={m.content}
@@ -876,10 +904,11 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
                   {queue.map(({ name, stage, percent }, i) => (
                     <div key={i} className="flex items-center gap-2">
                       <span className="truncate flex-1">{name}</span>
-                      <span className="font-medium text-brand">{t[stage]}{percent != null ? " " + percent + "%" : ""}</span>
+                      <span className="font-medium text-brand">{stage === "indexing" ? t.reading : t[stage]}{percent != null ? " " + percent + "%" : ""}</span>
                     </div>
                   ))}
                 </div>
+                {queue.some(item => item.stage === "indexing") && <p className="mt-1 text-ink/70">{t.preparingHint}</p>}
               </> : t.removing}
             </div>}
             {(attached.length > 0 || error) && (
@@ -933,7 +962,7 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
                 onChange={(e) => setQuestion(e.target.value)}
                 rows={1}
                 onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask(); } }}
-                placeholder={agent ? "Try 50 bags at ₹400 each" : t.messageDocMind}
+                placeholder={agent ? "Try 50 bags at ₹400 each" : defaultQuestion ? t.sendHint : t.messageDocMind}
                 className="min-w-0 flex-1 bg-transparent outline-none resize-none text-base py-1.5 max-h-44 placeholder:text-ink/70"
               />
 
@@ -948,15 +977,15 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
                 </button>
               ) : (
-                <button onClick={() => ask()} disabled={!question.trim() || uploading} aria-label={t.send}
+                <button onClick={() => ask()} disabled={(!question.trim() && !defaultQuestion) || uploading} aria-label={t.send} title={quickSend ? defaultQuestion : t.send}
                   className="w-10 h-10 md:w-9 md:h-9 rounded-lg glossy-btn flex items-center justify-center text-ink">
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+                  <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
                 </button>
               )}
             </div>
 
             <div className="flex items-center justify-between mt-2 px-1">
-              <p className="text-[10.5px] md:text-[11px] text-ink/70">{t.docMindMistakes}</p>
+              <p className="text-[11px] text-ink/70">{quickSend && !uploading ? (imageFocus ? t.sendImage : t.sendSummary) : t.docMindMistakes}</p>
               {question.length > 0 && (
                 <p className="text-[10.5px] md:text-[11px] text-ink/70 tabular-nums">{question.length}</p>
               )}
@@ -996,6 +1025,22 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
               </select>
             </div>
 
+            {!guest && <div className="py-3 border-b border-ink/10 text-sm">
+              <label className="flex items-center gap-2 font-semibold">
+                <input type="checkbox" className="accent-teal-700 w-4 h-4" checked={personalize}
+                  onChange={e => setPersonalize(e.target.checked)} />
+                Personalize replies
+              </label>
+              <p className="my-2 text-xs text-ink/75">Use topics and style from your recent questions on this account. Turn off to ignore other chats.</p>
+              {personalize && <>
+                <label className="flex items-center justify-between">Answer style
+                  <select className="border rounded-lg p-2 bg-paper" value={style} onChange={e => setStyle(e.target.value)}>
+                    {["auto","brief","simple","steps","table","detailed"].map(value => <option key={value} value={value}>{value}</option>)}
+                  </select>
+                </label>
+                {hints.topics.length > 0 && <p className="text-xs mt-2">Recent interests · {hints.topics.join(", ")}</p>}
+              </>}
+            </div>}
             {/* Default model */}
             <div className="flex items-center justify-between py-3 border-b border-ink/[0.06]">
               <span className="text-sm text-ink/70">{t.defaultModel}</span>

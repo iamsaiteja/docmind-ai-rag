@@ -4,7 +4,7 @@ import AccountGate from "./AccountGate";
 import { API, API_TIMEOUT } from "./apiClient";
 
 jest.mock("axios");
-jest.mock("./App", () => ({ workspace }) => <p>{workspace.profile.role} workspace</p>);
+jest.mock("./App", () => ({ workspace, onExit }) => <><p>{workspace.profile.role} workspace</p><button onClick={onExit}>Exit</button></>);
 
 const get = jest.fn();
 
@@ -49,4 +49,35 @@ test("checks an existing session before opening its workspace after refresh", as
 
   expect(await screen.findByText("guest workspace")).toBeInTheDocument();
   expect(get).toHaveBeenCalledWith("/auth/me", expect.objectContaining({ signal: expect.anything() }));
+});
+
+jest.mock("./googleSession", () => ({
+  restoredToken: jest.fn(async () => "firebase-proof"),
+  forgetGoogle: jest.fn(async () => {}),
+}));
+jest.mock("./FirebaseSignIn", () => () => null);
+
+test.each([false, true])("rechecks Google proof on new tab or expired app token (%s) and logs out", async expired => {
+  const google = require("./googleSession");
+  google.restoredToken.mockResolvedValue("firebase-proof");
+  localStorage.setItem("docmind.google.remember", "1");
+  if (expired) {
+    sessionStorage.setItem("docmind.google.tab", "1");
+    sessionStorage.setItem("docmind-account-token", "stale");
+    get.mockRejectedValueOnce({response: {status: 401}});
+  }
+  get.mockResolvedValue({data: {chats: [], revision: 0, files: []}});
+  const post = jest.fn().mockResolvedValue({});
+  axios.create.mockReturnValue({ get, post, interceptors: { response: { use: jest.fn(), eject: jest.fn() } } });
+  axios.post.mockResolvedValue({data: {token: "fresh", profile: {role: "user"}}});
+  render(<AccountGate googleEnabled />);
+  expect(await screen.findByText("user workspace")).toBeInTheDocument();
+  expect(axios.post).toHaveBeenCalledWith(API + "/auth/firebase", {id_token: "firebase-proof"}, expect.anything());
+  expect(sessionStorage.getItem("docmind-account-token")).toBe("fresh");
+  fireEvent.click(screen.getByText("Exit"));
+  expect(await screen.findByText("Sign in to DocMind")).toBeVisible();
+  expect(google.forgetGoogle).toHaveBeenCalled();
+  expect(post).toHaveBeenCalledWith("/auth/logout", null, expect.anything());
+  expect(sessionStorage.getItem("docmind-account-token")).toBeNull();
+  expect(localStorage.getItem("docmind.google.remember")).toBeNull();
 });

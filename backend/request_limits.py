@@ -49,7 +49,11 @@ class RequestLimits:
 
         async def send_private(message):
             if message['type'] == 'http.response.start':
-                MutableHeaders(scope=message)['Cache-Control'] = 'no-store'
+                headers = MutableHeaders(scope=message)
+                headers['Cache-Control'] = 'no-store'
+                headers['X-Content-Type-Options'] = 'nosniff'
+                headers['X-Frame-Options'] = 'DENY'
+                headers['Referrer-Policy'] = 'no-referrer'
             await send(message)
 
         path = scope['path'].rstrip('/')
