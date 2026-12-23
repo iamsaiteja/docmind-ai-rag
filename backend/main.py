@@ -1,4 +1,5 @@
 """Session-isolated document assistant. Provider calls are lazy and mockable."""
+import asyncio
 import hashlib
 import io
 import json
@@ -7,7 +8,9 @@ import os
 import re
 import secrets
 import sqlite3
+from contextlib import asynccontextmanager, suppress
 from functools import lru_cache
+from time import perf_counter
 from pathlib import PurePosixPath
 from threading import Lock
 from typing import Literal
@@ -19,6 +22,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from pypdf import PdfReader, PdfWriter
 
+import answer_options
 import backups
 import billing
 import estimates
@@ -49,7 +53,30 @@ ROMAN_TELUGU = re.compile(
 index_lock = Lock()
 collection_init_lock = Lock()
 ALLOWED_MODELS = {'gemini-2.5-flash', 'gemini-2.5-flash-lite'}
-app = FastAPI(title='DocMind document assistant', lifespan=backups.lifespan_for(lambda: get_collection(), index_lock))
+def warm_index():
+    """Prepare local imports and the index without consuming quota or sending content."""
+    try:
+        get_collection()
+        if os.getenv('GEMINI_API_KEY'):
+            get_embeddings()
+            generation_client()
+    except Exception as error:
+        logger.warning('Index warmup deferred (%s)', type(error).__name__)
+
+
+@asynccontextmanager
+async def lifespan(app):
+    async with backups.lifespan_for(lambda: get_collection(), index_lock)(app):
+        warmup = asyncio.create_task(asyncio.to_thread(warm_index))
+        try:
+            yield
+        finally:
+            warmup.cancel()
+            with suppress(asyncio.CancelledError):
+                await warmup
+
+
+app = FastAPI(title='DocMind document assistant', lifespan=lifespan)
 app.add_middleware(RequestLimits)
 app.add_middleware(CORSMiddleware,
     allow_origins=os.getenv('CORS_ORIGINS', 'http://localhost:3000,https://docmind-mocha.vercel.app').split(','),
@@ -82,6 +109,9 @@ class QuestionRequest(BaseModel):
     history: list[ChatMessage] = Field(default_factory=list, max_length=10)
     document: str | None = Field(default=None, max_length=120)
     agent: bool = False
+    follow_ups: bool = False
+    overview: bool = False
+    preferences: answer_options.Preferences | None = None
 
 class TitleRequest(BaseModel):
     question: str = Field(min_length=1, max_length=4000, pattern=r'\S')
@@ -236,8 +266,21 @@ def remove_document(filename: str, session=Depends(require_account)):
     return {'deleted': filename}
 
 
+def embed_chunks(chunks):
+    """Embed repeated paragraphs once per request, retaining every page and offset."""
+    texts = [body for body, _ in chunks]
+    unique = list(dict.fromkeys(texts))
+    vectors = {}
+    for offset in range(0, len(unique), 50):
+        batch = unique[offset:offset + 50]
+        response = get_embeddings().embed_documents(batch)
+        vectors.update(zip(batch, response, strict=True))
+    return [vectors[text] for text in texts]
+
+
 @app.post('/upload-pdf')
 def upload_pdf(files: list[UploadFile] = File(...), session=Depends(require_account)):
+    started = perf_counter()
     owner = session['owner']
     limits = plan_limits(session)
     max_files = limits['files_per_upload']
@@ -264,6 +307,7 @@ def upload_pdf(files: list[UploadFile] = File(...), session=Depends(require_acco
         raise HTTPException(503, 'Document storage is unavailable.') from error
     reject_duplicates(stored, pending)
     limit_uploads(session, len(pending))
+    extracting = perf_counter()
     chunks, uploaded = [], []
     for filename, data, media_type, digest in pending:
         if media_type:
@@ -283,10 +327,9 @@ def upload_pdf(files: list[UploadFile] = File(...), session=Depends(require_acco
     try:
         if len(stored['ids']) + len(chunks) > limits['chunks']:
             raise HTTPException(413, 'Account document limit reached.')
-        embeddings = []
-        for offset in range(0, len(chunks), 50):
-            batch = [text for text, _ in chunks[offset:offset + 50]]
-            embeddings.extend(get_embeddings().embed_documents(batch))
+        embedding = perf_counter()
+        embeddings = embed_chunks(chunks)
+        storing = perf_counter()
         with index_lock:
             existing = collection.get(where={'owner': owner}, include=['metadatas'])
             reject_duplicates(existing, pending)
@@ -300,6 +343,11 @@ def upload_pdf(files: list[UploadFile] = File(...), session=Depends(require_acco
     except Exception as error:
         logger.warning('Document indexing failed (%s)', type(error).__name__)
         raise HTTPException(502, 'Document indexing failed. Please retry.')
+    finished = perf_counter()
+    logging.getLogger('uvicorn.error').info(
+        'Indexing files=%d chunks=%d prepare=%.2fs extract=%.2fs embed=%.2fs store=%.2fs total=%.2fs',
+        len(pending), len(chunks), extracting - started, embedding - extracting,
+        storing - embedding, finished - storing, finished - started)
     return {'message': 'Files indexed privately for your account', 'files': uploaded}
 
 
@@ -399,7 +447,7 @@ def context_for(request, session):
                       'Members can borrow three books for 14 days. '
                       'A library card is free and available at the front desk.')
             return sample, [{'source': 'Sample library guide', 'page': 1, 'snippet': sample}]
-        return retrieve_context(request.question, session['owner'], request.history, request.document)
+        return retrieve_context("summary" if request.overview else request.question, session['owner'], request.history, request.document)
     except HTTPException:
         raise
     except Exception as error:
@@ -420,7 +468,7 @@ def agent_events(request, session):
     import doc_agent
     model = request.model if request.model in ALLOWED_MODELS else 'gemini-2.5-flash-lite'
     def retrieve(query):
-        return retrieve_context(query, session['owner'], (), request.document)
+        return retrieve_context("summary" if request.overview else query, session['owner'], (), request.document)
 
     prompt = build_prompt(request.question, '', request.history)
     for event in doc_agent.run(generation_client().models, model, request.question, prompt, retrieve):
@@ -438,7 +486,7 @@ def agent_events(request, session):
         if not context:
             yield {'type': 'delta', 'text': empty_answer(context, request.question)}
             break
-        instructions = answer_instructions(request.question) + doc_agent.ANSWER
+        instructions = answer_instructions(request.question) + doc_agent.ANSWER + answer_options.extra_instructions(request)
         chunks = generate(build_prompt(request.question, context, request.history, sources), model,
                           stream=True, system_instruction=instructions)
         answered = False
@@ -456,7 +504,8 @@ def agent_response(request, session, streaming):
     limit_questions(session)
     def events():
         try:
-            yield from agent_events(request, session)
+            source = agent_events(request, session)
+            yield from (answer_options.separate_questions(source) if request.follow_ups else source)
         except Exception as error:
             logger.warning('Agent failed (%s)', type(error).__name__)
             if not streaming and isinstance(error, HTTPException):
@@ -475,6 +524,8 @@ def agent_response(request, session, streaming):
             result['answer'] += event['text']
         elif event['type'] == 'sources':
             result['sources'] = event['sources']
+        elif event['type'] == 'suggestions':
+            result['questions'] = event['questions']
         elif event['type'] == 'error':
             raise HTTPException(502, event['message'])
     return result
@@ -491,7 +542,10 @@ def ask(request: QuestionRequest, session=Depends(require_session)):
     try:
         model = request.model if session['user_id'] and request.model in ALLOWED_MODELS else 'gemini-2.5-flash-lite'
         result = generate(build_prompt(request.question, context, request.history, sources), model,
-                          system_instruction=answer_instructions(request.question))
+                          system_instruction=answer_instructions(request.question) + answer_options.extra_instructions(request))
+        if request.follow_ups:
+            answer, questions = answer_options.split_result(result.text)
+            return {'question': request.question, 'answer': answer, 'sources': sources, 'questions': questions}
         return {'question': request.question, 'answer': result.text, 'sources': sources}
     except Exception as error:
         logger.warning('Answer generation failed (%s)', type(error).__name__)
@@ -504,25 +558,27 @@ def ask_stream(request: QuestionRequest, session=Depends(require_session)):
         return agent_response(request, session, streaming=True)
     limit_questions(session)
     context, sources = context_for(request, session)
-    def event(data):
-        return 'data: ' + json.dumps(data, ensure_ascii=False) + '\n\n'
     def stream():
-        yield event({'type': 'sources', 'sources': sources})
+        yield {'type': 'sources', 'sources': sources}
         if not context:
-            yield event({'type': 'delta', 'text': empty_answer(context, request.question)})
+            yield {'type': 'delta', 'text': empty_answer(context, request.question)}
         else:
             try:
                 model = request.model if session['user_id'] and request.model in ALLOWED_MODELS else 'gemini-2.5-flash-lite'
+                instructions = answer_instructions(request.question) + answer_options.extra_instructions(request)
                 for chunk in generate(build_prompt(request.question, context, request.history, sources), model,
-                                      stream=True, system_instruction=answer_instructions(request.question)):
+                                      stream=True, system_instruction=instructions):
                     if chunk.text:
-                        yield event({'type': 'delta', 'text': chunk.text})
+                        yield {'type': 'delta', 'text': chunk.text}
             except Exception as error:
                 logger.warning('Streaming failed (%s)', type(error).__name__)
-                yield event({'type': 'error', 'message': 'Answer generation failed. Please retry.'})
+                yield {'type': 'error', 'message': 'Answer generation failed. Please retry.'}
                 return
-        yield event({'type': 'done'})
-    return StreamingResponse(stream(), media_type='text/event-stream', headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'})
+        yield {'type': 'done'}
+    events = answer_options.separate_questions(stream()) if request.follow_ups else stream()
+    return StreamingResponse(('data: ' + json.dumps(e, ensure_ascii=False) + '\n\n' for e in events),
+                             media_type='text/event-stream',
+                             headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'})
 
 
 @app.post('/generate-title')

@@ -3,7 +3,7 @@ import axios from "axios";
 import { API, API_TIMEOUT } from "./apiClient";
 
 const button = "rounded-xl border border-current px-3 py-2 text-sm font-semibold disabled:opacity-50 hover:underline";
-const input = "block mt-1 mb-3 w-full rounded-lg border border-rose-200 bg-white px-3 py-2 text-ink";
+const input = "block mt-1 mb-3 w-full rounded-lg border border-teal-200 bg-white px-3 py-2 text-ink";
 const money = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" });
 
 export function Recovery({ close }) {
@@ -22,7 +22,7 @@ export function Recovery({ close }) {
       setError(err.response?.data?.detail || "Request failed. Please try again.");
     } finally { setBusy(false); }
   }
-  return <main className="min-h-screen grid place-items-center p-4 bg-rose-50 text-ink">
+  return <main className="min-h-screen grid place-items-center p-4 bg-teal-50 text-ink">
     <section className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-lg">
       <h1 className="text-xl font-bold mb-4">Reset your password</h1>
       {step === "done" ? <p role="status">Password changed. Sign in again on each device.</p> :

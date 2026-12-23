@@ -6,9 +6,12 @@ import App from "./App";
 import PlansDialog from "./PlansDialog";
 
 const TOKEN_KEY = "docmind-account-token";
-const freeHostingNotice = process.env.REACT_APP_DURABLE === "yes" ? "Upload only files you are authorized to process with Gemini." : "Free hosting uses temporary storage. A server restart clears accounts, saved chats, and uploaded documents.";
+const freeHostingNotice = process.env.REACT_APP_DURABLE === "yes" ? "Upload only files you are authorized to process with Gemini." : "Temporary storage. A server restart clears accounts, chats and files.";
+const REMEMBERED = "docmind.google.remember";
+const GOOGLE_TAB = "docmind.google.tab";
+const google = () => import("./googleSession");
 const button = "rounded-lg border border-white/20 px-3 py-2 text-sm hover:bg-white/10 disabled:opacity-50";
-const field = "mt-1 w-full rounded-xl border border-rose-200 bg-white px-3 py-2.5 text-ink outline-none focus:border-brand focus:ring-2 focus:ring-brand/20";
+const field = "mt-1 w-full rounded-xl border border-teal-200 bg-white px-3 py-2.5 text-ink outline-none focus:border-brand focus:ring-2 focus:ring-brand/20";
 const action = "min-h-11 rounded-xl px-4 py-2.5 text-sm font-semibold transition-colors disabled:cursor-wait disabled:opacity-65";
 const FirebaseSignIn = lazy(() => import("./FirebaseSignIn"));
 const firebaseConfigured = Boolean(process.env.REACT_APP_FIREBASE_API_KEY &&
@@ -80,11 +83,19 @@ function AdminUsers({ api, close }) {
   );
 }
 
-export default function AccountGate() {
+export default function AccountGate({ googleEnabled = firebaseConfigured } = {}) {
   const [session, setSession] = useState(() => {
+    const saved = sessionStorage.getItem(GOOGLE_TAB);
+    if (saved && saved !== localStorage.getItem(REMEMBERED)) {
+      sessionStorage.removeItem(TOKEN_KEY);
+      sessionStorage.removeItem(GOOGLE_TAB);
+    }
     const token = sessionStorage.getItem(TOKEN_KEY);
     return token ? { token } : null;
   });
+  const [restoring, setRestoring] = useState(() =>
+    googleEnabled && !session && Boolean(localStorage.getItem(REMEMBERED)));
+  const [retry, setRetry] = useState(false);
   const [workspace, setWorkspace] = useState(null);
   const [mode, setMode] = useState("login");
   const [pending, setPending] = useState("");
@@ -96,7 +107,7 @@ export default function AccountGate() {
   const token = session?.token;
   const initialProfile = session?.profile;
   const api = useMemo(() => token ? authenticatedApi(token) : null, [token]);
-  const opening = Boolean(token && !workspace);
+  const opening = restoring || Boolean(token && !workspace);
   const waiting = Boolean(pending || opening);
 
   useEffect(() => {
@@ -106,6 +117,57 @@ export default function AccountGate() {
     fetch(`${API}/`, { signal: controller.signal }).catch(() => {});
     return () => controller.abort();
   }, []);
+
+  useEffect(() => {
+    if (!restoring) return;
+    const marker = localStorage.getItem(REMEMBERED);
+    const controller = new AbortController();
+    const { signal } = controller;
+    async function restore() {
+      try {
+        const sdk = await google();
+        const idToken = marker && await sdk.restoredToken();
+        if (signal.aborted || marker !== localStorage.getItem(REMEMBERED)) return;
+        if (!idToken) {
+          await sdk.forgetGoogle();
+          return;
+        }
+        const { data } = await axios.post(API + "/auth/firebase", { id_token: idToken },
+          { signal, timeout: API_TIMEOUT });
+        if (signal.aborted || marker !== localStorage.getItem(REMEMBERED)) return;
+        sessionStorage.setItem(GOOGLE_TAB, marker);
+        startWorkspace(data);
+      } catch (err) {
+        if (signal.aborted) return;
+        const invalid = [401, 403, 409].includes(err.response?.status) ||
+          ["auth/user-disabled", "auth/user-token-expired", "auth/invalid-user-token"].includes(err.code);
+        if (invalid) await google().then(m => m.forgetGoogle()).catch(() => {});
+        else setRetry(true);
+        setError(errorMessage(err));
+      } finally {
+        if (!signal.aborted) setRestoring(false);
+      }
+    }
+    restore();
+    return () => controller.abort();
+  }, [restoring]);
+
+  useEffect(() => {
+    function changed(event) {
+      if (event.key !== REMEMBERED || !sessionStorage.getItem(GOOGLE_TAB)) return;
+      if (sessionStorage.getItem(GOOGLE_TAB) === event.newValue) return;
+      if (api) api.post("/auth/logout", null, { timeout: 5000 }).catch(() => {});
+      sessionStorage.removeItem(TOKEN_KEY);
+      sessionStorage.removeItem(GOOGLE_TAB);
+      setWorkspace(null);
+      setAdmin(false);
+      setShowPlans(false);
+      setSession(null);
+      setRestoring(false);
+    }
+    window.addEventListener("storage", changed);
+    return () => window.removeEventListener("storage", changed);
+  }, [api]);
 
   useEffect(() => {
     if (!waiting) {
@@ -137,8 +199,15 @@ export default function AccountGate() {
         if (!controller.signal.aborted) setWorkspace({ profile, ...history, files: documents.files });
       } catch (err) {
         if (controller.signal.aborted) return;
-        setError(errorMessage(err));
-        sessionStorage.removeItem(TOKEN_KEY);
+        const expired = err.response?.status === 401;
+        if (expired) sessionStorage.removeItem(TOKEN_KEY);
+        if (expired && !initialProfile && sessionStorage.getItem(GOOGLE_TAB) &&
+            sessionStorage.getItem(GOOGLE_TAB) === localStorage.getItem(REMEMBERED)) {
+          setRestoring(true);
+        } else {
+          setError(errorMessage(err));
+          setRetry(!expired);
+        }
         setSession(null);
       }
     }
@@ -148,11 +217,14 @@ export default function AccountGate() {
 
   function startWorkspace(data) {
     sessionStorage.setItem(TOKEN_KEY, data.token);
+    setRetry(false);
+    setError("");
     setSession({ token: data.token, profile: data.profile });
   }
 
   async function enter(endpoint, body) {
     if (pending) return;
+    sessionStorage.removeItem(GOOGLE_TAB);
     setPending(endpoint);
     setError("");
     try {
@@ -173,8 +245,15 @@ export default function AccountGate() {
   async function leave() {
     setLeaving(true);
     setShowPlans(false);
+    const remembered = sessionStorage.getItem(GOOGLE_TAB);
+    sessionStorage.removeItem(TOKEN_KEY);
+    sessionStorage.removeItem(GOOGLE_TAB);
+    if (remembered) localStorage.removeItem(REMEMBERED);
     try {
-      await api.post("/auth/logout", null, { timeout: 5000 });
+      await Promise.all([
+        api.post("/auth/logout", null, { timeout: 5000 }),
+        remembered && google().then(m => m.forgetGoogle()),
+      ]);
     } catch (err) {
       if (err.response?.status !== 401) setError(errorMessage(err));
     } finally {
@@ -186,6 +265,36 @@ export default function AccountGate() {
       setLeaving(false);
     }
   }
+
+  useEffect(() => {
+    if (!workspace || !sessionStorage.getItem(GOOGLE_TAB)) return;
+    // A sleeping free service may have lost its session DB. Revalidate when returning.
+    let last = Date.now();
+    const resume = () => {
+      if (document.hidden || Date.now() - last < 60000) return;
+      last = Date.now();
+      api.get("/auth/me").catch(() => {});
+    };
+    function expired() {
+      if (sessionStorage.getItem(TOKEN_KEY) !== token || !sessionStorage.getItem(GOOGLE_TAB)) return;
+      sessionStorage.removeItem(TOKEN_KEY);
+      setWorkspace(null);
+      setAdmin(false);
+      setSession(null);
+      setRestoring(true);
+    }
+    const interceptor = api.interceptors.response.use(undefined, err => {
+      if (err.response?.status === 401) expired();
+      return Promise.reject(err);
+    });
+    document.addEventListener("visibilitychange", resume);
+    window.addEventListener("docmind-session-ended", expired);
+    return () => {
+      api.interceptors.response.eject(interceptor);
+      document.removeEventListener("visibilitychange", resume);
+      window.removeEventListener("docmind-session-ended", expired);
+    };
+  }, [api, token, workspace]);
 
   if (!session && mode === "forgot") return <Recovery close={() => setMode("login")} />;
   if (workspace && admin) return <AdminUsers api={api} close={() => window.location.reload()} />;
@@ -201,12 +310,26 @@ export default function AccountGate() {
   </>;
   return (
     <main className="grid min-h-screen place-items-center bg-page px-4 py-8 text-ink">
-      <section className="w-full max-w-md rounded-3xl border border-rose-200/80 bg-paper p-6 shadow-xl shadow-rose-900/10 sm:p-8">
+      <section className="w-full max-w-md rounded-3xl border border-teal-200/80 bg-paper p-6 shadow-xl shadow-teal-900/10 sm:p-8">
         <div className="mb-6 flex items-center gap-3">
           <span aria-hidden="true" className="grid h-11 w-11 place-items-center rounded-xl bg-brand text-xl font-bold text-white">D</span>
           <h1 className="text-2xl font-bold tracking-tight">DocMind by Saiteja</h1>
         </div>
-        {opening ? <p role="status">Opening your workspace…</p> : <>
+        {opening ? <p role="status">Opening your workspace…</p> : retry ? (
+          <div className="space-y-3">
+            <p>We couldn’t open your workspace. Your sign-in may still be valid.</p>
+            <button className={action + " bg-brand text-white"} onClick={() => window.location.reload()}>Retry</button>
+            <button className={action} onClick={async () => {
+              sessionStorage.removeItem(TOKEN_KEY);
+              sessionStorage.removeItem(GOOGLE_TAB);
+              if (localStorage.getItem(REMEMBERED)) {
+                localStorage.removeItem(REMEMBERED);
+                await google().then(m => m.forgetGoogle()).catch(() => {});
+              }
+              setError(""); setRetry(false);
+            }}>Use another account</button>
+          </div>
+        ) : <>
           <h2 className="mb-4 text-lg font-semibold">{mode === "login" ? "Sign in to DocMind" : "Create your account"}</h2>
           <form aria-busy={Boolean(pending)} className="space-y-4" onSubmit={(event) => {
             event.preventDefault();
@@ -217,23 +340,23 @@ export default function AccountGate() {
             <label className="block text-sm font-medium">Password<input key={mode} name="password" type="password" required minLength={12} maxLength={128}
               autoComplete={mode === "login" ? "current-password" : "new-password"} className={field} /></label>
             {mode === "register" && <p className="text-sm text-ink/75">Use at least 12 characters.</p>}
-            <button type="submit" className={`${action} w-full bg-brand text-white enabled:hover:bg-rose-800`} disabled={Boolean(pending)}>
+            <button type="submit" className={`${action} w-full bg-brand text-white enabled:hover:bg-teal-800`} disabled={Boolean(pending)}>
               {mode === "login" ? (pending === "/auth/login" ? "Signing in…" : "Sign in")
                 : (pending === "/auth/register" ? "Creating account…" : "Create account")}
             </button>
           </form>
           {mode === "login" && <button className="py-2 text-sm text-brand font-semibold" disabled={!!pending}
             onClick={() => { setError(""); setMode("forgot"); }}>Forgot password?</button>}
-          {firebaseConfigured && <Suspense fallback={null}>
+          {googleEnabled && <Suspense fallback={null}>
             <FirebaseSignIn pending={pending} setPending={setPending} clearError={() => setError("")}
               exchange={enterFirebase} apiError={errorMessage} actionClass={action} />
           </Suspense>}
-          <button type="button" className={`${action} mt-3 w-full border border-rose-300 bg-rose-50 text-rose-900 enabled:hover:bg-rose-100`}
+          <button type="button" className={`${action} mt-3 w-full border border-teal-300 bg-teal-50 text-teal-900 enabled:hover:bg-teal-100`}
             disabled={Boolean(pending)} onClick={() => enter("/sessions")}>
             {pending === "/sessions" ? "Starting guest session…" : "Continue as guest"}
           </button>
           <p className="mt-2 text-sm text-ink/75">Guests can ask five questions about the sample library guide. Sign in to upload PDFs and save chats privately.</p>
-          <div className="mt-4 flex flex-wrap justify-between gap-2 border-t border-rose-100 pt-3 text-sm font-semibold text-brand">
+          <div className="mt-4 flex flex-wrap justify-between gap-2 border-t border-teal-100 pt-3 text-sm font-semibold text-brand">
             <button type="button" className="min-h-11 enabled:hover:underline disabled:opacity-65" disabled={Boolean(pending)} onClick={() => { setMode(mode === "login" ? "register" : "login"); setError(""); }}>
               {mode === "login" ? "Create an account" : "Back to sign in"}
             </button>
@@ -241,8 +364,8 @@ export default function AccountGate() {
           </div>
         </>}
         {waiting && slow && <p className="mt-3 text-sm text-ink/75" role="status">Still waiting for DocMind. The free server can take a moment to wake up.</p>}
-        {error && <p className="mt-3 rounded-lg bg-rose-50 p-3 text-sm text-rose-800" role="alert">{error}</p>}
-        <p className="mt-4 rounded-xl bg-rose-50 p-3 text-xs leading-relaxed text-ink/75">{freeHostingNotice}</p>
+        {error && <p className="mt-3 rounded-lg bg-teal-50 p-3 text-sm text-teal-800" role="alert">{error}</p>}
+        <p className="mt-4 rounded-xl bg-teal-50 p-3 text-xs leading-relaxed text-ink/75">{freeHostingNotice}</p>
       </section>
       {plansDialog}
     </main>

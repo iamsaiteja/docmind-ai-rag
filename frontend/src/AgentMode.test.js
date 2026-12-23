@@ -55,3 +55,33 @@ test("opt in to an agent run and inspect completed tools", async () => {
     global.TextDecoder = oldDecoder;
   }
 });
+
+test.each([["quote.pdf", /Summarize/], ["photo.jpg", /Describe this image/]])(
+  "Send without typing uses the focused file and offers editable follow-ups for %s", async (file, prompt) => {
+    const oldFetch = global.fetch;
+    const oldDecoder = global.TextDecoder;
+    global.TextDecoder = TextDecoder;
+    const events = [
+      {type: "delta", text: "The price is ₹500."},
+      {type: "suggestions", questions: ["Does ₹500 include tax?"]},
+      {type: "done"},
+    ];
+    const reader = {read: async () => ({done: false, value: new TextEncoder().encode(
+      events.map(e => "data: " + JSON.stringify(e) + "\n\n").join(""))}), cancel: async () => {}};
+    global.fetch = jest.fn().mockResolvedValue({ ok: true, body: {getReader: () => reader} });
+    try {
+      const api = {post: jest.fn().mockResolvedValue({data: {revision: 1}})};
+      render(<App workspace={{...workspace, files:[file]}} api={api} token="test" />);
+      fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+      fireEvent.click(await screen.findByRole("button", {name: /Does ₹500 include tax/}));
+      expect(screen.getByDisplayValue("Does ₹500 include tax?")).toBeVisible();
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(global.fetch.mock.calls[0][1].body)).toMatchObject({
+        document: file, question: expect.stringMatching(prompt), follow_ups: true, overview: true,
+      });
+    } finally {
+      global.fetch = oldFetch;
+      global.TextDecoder = oldDecoder;
+    }
+  }
+);

@@ -95,7 +95,7 @@ export default function PlansDialog({ api, close, signIn }) {
         </a>
       )}
       {!catalog && !error && <p className="my-3">Loading plans…</p>}
-      {error && <p className="my-3 text-rose-300" role="alert">{error}</p>}
+      {error && <p className="my-3 text-teal-300" role="alert">{error}</p>}
     </dialog>
   );
 }
