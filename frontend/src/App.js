@@ -1,3 +1,4 @@
+import { uploadFiles } from "./uploads";
 import { Estimates, ShareAnswer } from "./BuilderTools";
 import React, { useState, useRef, useEffect, useCallback } from "react";
 import { AssistantText, MessageActions, Sources } from "./ChatMessages";
@@ -12,6 +13,7 @@ const SLOW_REPLY_NOTICE = 5_000;
 ════════════════════════════════════════════════════════ */
 const STRINGS = {
   en: {
+    camera: "Take photo", gallery: "Photos & images", pdfs: "PDF files", preparing: "Preparing", sending: "Uploading", ready: "Ready", failed: "Failed", waiting: "Waiting", multiple: "Select multiple files", removing: "Removing…",
     send: "Send message", newChat: "New chat", searchChats: "Search chats", recent: "Recent",
     pinned: "Pinned", noConvos: "No conversations yet", noMatches: "No matches",
     howCanIHelp: "How can I help?", askAnything: "Ask anything — with or without a PDF.",
@@ -40,6 +42,7 @@ const STRINGS = {
     typeMore: "Tip: Shift+Enter for newline · Ctrl+K new chat · Ctrl+B toggle sidebar",
   },
   te: {
+    camera: "Photo teeyi", gallery: "Gallery photos", pdfs: "PDF files", preparing: "Ready chesthunna", sending: "Upload avuthundi", ready: "Ready", failed: "Fail ayyindi", waiting: "Waiting", multiple: "Okesari ekkuva files select cheyochu", removing: "Remove chesthunna…",
     send: "Message pampu", newChat: "Kotha chat", searchChats: "Chats vethukko", recent: "Recent",
     pinned: "Pinned", noConvos: "Inka conversations ledhu", noMatches: "Em dorakaledhu",
     howCanIHelp: "Em help kavali bhayya?", askAnything: "Em adugu — PDF tho ledha PDF lekunda.",
@@ -68,6 +71,7 @@ const STRINGS = {
     typeMore: "Tip: Shift+Enter new line · Ctrl+K kotha chat · Ctrl+B sidebar",
   },
   hi: {
+    camera: "Photo lein", gallery: "Gallery se chunen", pdfs: "PDF files", preparing: "Taiyaar", sending: "Upload ho raha hai", ready: "Taiyaar hai", failed: "Fail hua", waiting: "Ruki hui", multiple: "Ek saath kai files chunein", removing: "Hata rahe hain…",
     send: "Message bhejein", newChat: "Nayi chat", searchChats: "Chats khojo", recent: "Recent",
     pinned: "Pinned", noConvos: "Abhi koi conversations nahi", noMatches: "Kuch nahi mila",
     howCanIHelp: "Kaise madad karu?", askAnything: "Kuch bhi pucho — PDF ke saath ya bina.",
@@ -132,6 +136,19 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
   const [agentStatus, setAgentStatus] = useState("");
   const [slowReply, setSlowReply] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [queue, setQueue] = useState([]);
+  const [uploadSeconds, setUploadSeconds] = useState(0);
+  const uploadRef = useRef(null);
+  const cameraRef = useRef(null);
+  const galleryRef = useRef(null);
+  const pdfRef = useRef(null);
+  useEffect(() => () => uploadRef.current?.abort(), []);
+  useEffect(() => {
+    if (!uploading) return;
+    const start = Date.now();
+    const timer = setInterval(() => setUploadSeconds(Math.floor((Date.now() - start) / 1000)), 1000);
+    return () => clearInterval(timer);
+  }, [uploading]);
   const [estimates, setEstimates] = useState(false);
   const [attached, setAttached] = useState(workspace.files);
   const [selectedFile, setSelectedFile] = useState(workspace.files.length === 1 ? workspace.files[0] : null);
@@ -289,17 +306,26 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
   const onPickFiles = async (e) => {
     const picked = Array.from(e.target.files); e.target.value = "";
     if (!picked.length || guest || uploading || loading) return;
-    setUploading(true); setError("");
-    const fd = new FormData();
-    picked.forEach((f) => fd.append("files", f));
+    const camera = e.target === cameraRef.current;
+    const controller = new AbortController();
+    uploadRef.current = controller;
+    setUploading(true);
+    setUploadSeconds(0);
+    setError("");
+    setQueue(picked.map(f => ({ name: f.name, stage: "waiting" })));
+    const progress = (index, stage, percent) => {
+      setQueue(old => old.map((item, i) => i === index ? { ...item, stage, percent } : item));
+    };
     try {
-      const res = await api.post("/upload-pdf", fd);
-      const files = (res.data.files || []).map((file) => file.filename);
-      setAttached((previous) => [...new Set([...previous, ...files])]);
-      setSelectedFile(files.length === 1 ? files[0] : null);
-    } catch (err) {
-      setError(t.uploadFailed + (err.response?.data?.detail || err.message));
+      const { results, errors } = await uploadFiles(api, picked, camera, progress, name => {
+        setAttached(old => [...new Set([...old, name])]);
+      }, controller.signal);
+      if (controller.signal.aborted) return;
+      if (results.length) setSelectedFile(results.length === 1 ? results[0] : null);
+      if (errors.length) setError(t.uploadFailed + errors.join(" · "));
     } finally {
+      uploadRef.current = null;
+      setQueue([]);
       setUploading(false);
     }
   };
@@ -548,7 +574,13 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
   return (
     <div className="flex h-[100dvh] bg-page text-ink font-sans antialiased relative overflow-hidden">
 
-      <input type="file" accept=".pdf,.jpg,.jpeg,.png,.webp" multiple hidden ref={fileRef} onChange={onPickFiles} />
+      <input type="file" accept="application/pdf,image/*,.pdf,.jpg,.jpeg,.png,.webp" multiple hidden ref={fileRef} onChange={onPickFiles} />
+
+      {!guest && <>
+        <input hidden type="file" accept="image/*" capture="environment" ref={cameraRef} onChange={onPickFiles} />
+        <input hidden type="file" accept="image/*" multiple ref={galleryRef} onChange={onPickFiles} />
+        <input hidden type="file" accept="application/pdf,.pdf" multiple ref={pdfRef} onChange={onPickFiles} />
+      </>}
 
       {/* Mobile backdrop overlay */}
       {sidebarOpen && (
@@ -834,7 +866,23 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
             {!guest && agent && <p className="text-xs text-ink/75 pb-2">
               Search files and calculate BOQ totals in up to 3 steps. May take longer.
             </p>}
-            {(attached.length > 0 || uploading || error) && (
+            {uploading && <div className="mb-2 text-xs text-ink" role="status">
+              {queue.length ? <>
+                <div className="flex justify-between mb-1 font-semibold">
+                  <span>{queue.filter(item => item.stage === "ready").length}/{queue.length} {t.ready}</span>
+                  <span>{uploadSeconds}s</span>
+                </div>
+                <div className="max-h-20 overflow-auto space-y-1">
+                  {queue.map(({ name, stage, percent }, i) => (
+                    <div key={i} className="flex items-center gap-2">
+                      <span className="truncate flex-1">{name}</span>
+                      <span className="font-medium text-brand">{t[stage]}{percent != null ? " " + percent + "%" : ""}</span>
+                    </div>
+                  ))}
+                </div>
+              </> : t.removing}
+            </div>}
+            {(attached.length > 0 || error) && (
               <div className="flex flex-wrap gap-2 items-center mb-2 px-1 max-h-24 overflow-auto">
                 {attached.map((name) => (
                   <span key={name} className={`inline-flex items-center gap-1.5 text-[12px] glass-light border px-2.5 py-1 rounded-lg ${selectedFile === name ? "border-brand text-brand" : "border-ink/10 text-ink/70"}`}>
@@ -846,8 +894,7 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
                     </button>
                   </span>
                 ))}
-                {uploading && <span className="text-[12px] text-accent-strong">{t.indexing}</span>}
-                {error && <span className="text-[12px] text-brand">{error}</span>}
+                {error && <span role="alert" className="text-[12px] text-brand break-words min-w-0">{error}</span>}
               </div>
             )}
 
@@ -857,16 +904,24 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
                 {showPlus && (
                   <>
                     <div className="fixed inset-0 z-10" onClick={() => setShowPlus(false)} />
-                    <div className="absolute bottom-11 left-0 z-20 w-44 glass border border-ink/[0.1] rounded-xl p-1.5 shadow-2xl">
-                      <button disabled={uploading || loading} onClick={() => { setShowPlus(false); fileRef.current?.click(); }}
-                        className="flex items-center gap-2.5 w-full px-3 py-2 rounded-lg hover:bg-ink/[0.06] text-sm text-ink/80 transition">
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><path d="M14 2v6h6"/></svg>
-                        {t.uploadFile}
-                      </button>
+                    <div className="absolute bottom-12 left-0 z-20 w-56 glass border border-ink/10 rounded-xl p-1.5 shadow-2xl">
+                      {[
+                        [t.camera, cameraRef, "M3 7h4l2-3h6l2 3h4v13H3z M16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0"],
+                        [t.gallery, galleryRef, "M3 3h18v18H3z M3 17l5-5 4 4 4-5 5 5 M10 8a2 2 0 1 1-4 0 2 2 0 1 1 4 0"],
+                        [t.pdfs, pdfRef, "M5 3h9l5 5v13H5z M14 3v5h5 M8 12h8 M8 16h6"],
+                      ].map(([label, picker, path]) => (
+                        <button type="button" key={label} disabled={uploading || loading}
+                          onClick={() => { picker.current?.click(); setShowPlus(false); }}
+                          className="flex items-center gap-3 w-full px-3 py-3 rounded-lg hover:bg-ink/[0.06] text-sm text-ink">
+                          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d={path}/></svg>
+                          {label}
+                        </button>
+                      ))}
+                      <div className="border-t border-ink/10 px-3 py-2 text-xs text-ink/70">{t.multiple}</div>
                     </div>
                   </>
                 )}
-                <button onClick={() => setShowPlus(!showPlus)}
+                <button disabled={uploading || loading} aria-expanded={showPlus} aria-label="Add" onClick={() => setShowPlus(!showPlus)}
                   className="w-10 h-10 md:w-9 md:h-9 rounded-lg flex items-center justify-center text-ink/75 hover:text-ink hover:bg-ink/[0.06] transition" title="Add">
                   <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M12 5v14M5 12h14"/></svg>
                 </button>
