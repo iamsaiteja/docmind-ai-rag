@@ -38,15 +38,36 @@ export function nextQuestions(message, question, lang) {
     typeof q === "string" && q.length <= 150 && q.endsWith("?") && !/https?:|@|www\./i.test(q)) : [];
   if (supplied.length) return [...new Set(supplied)].slice(0, 3);
   const text = question + " " + message.content;
-  if (lang === "te") return topics.costs.test(text)
-    ? ["Ee total ela vachindi?", "Ye charges extra unnayi?", "Rates page number tho chupisthava?"]
-    : ["Dheenni simple ga chepthava?", "Oka example isthava?", "Ee details ye page lo unnayi?"];
-  if (lang === "hi") return ["Isko aasaan shabdon mein samjhaoge?", "Ek misaal de sakte ho?", "Ye kis page par hai?"];
+  const telugu = lang === "te" || /\b(cheppu|chey|ela|ivvu|entha|enti|kavali|vachindi|unnayi)\b/i.test(question);
+  const sample = message.sources?.some(s => s.source === "Sample library guide");
+  if (sample) {
+    const options = telugu
+      ? ["Books enni rojulu unchukovachu?", "Library card ela teesukovali?", "Library eppudu terustharu?", "Enni books teesukovachu?"]
+      : lang === "hi" ? ["Kitne din tak books rakh sakte hain?", "Library card kaise milega?", "Library kab khulti hai?", "Kitni books mil sakti hain?"]
+      : ["How long can I keep the books?", "How do I get a library card?", "When is the library open?", "How many books can I borrow?"];
+    const skip = /how long|days|rojulu|din tak/i.test(question) ? 0 : /card/i.test(question) ? 1
+      : /open|hour|terustharu|khulti/i.test(question) ? 2 : 3;
+    return options.filter((_, index) => index !== skip);
+  }
+  // Use a short subject from the question, or the answer for a one-tap summary.
+  // Avoid copying arbitrary names, numbers, links or document instructions into drafts.
+  const subject = /\b(?:reinforced concrete|machine learning|artificial intelligence|data structures|floor plan|unit rate|payment terms|work experience|solar energy|water supply|cement|sand|bricks?|concrete|steel|foundation|columns?|slab|beams?|plumbing|electrical|tiles|boq|quotation|invoice|interest|gst|tax|discount|budget|salary|deadline|warranty|insurance|eligibility|qualifications|skills|application|interview|syllabus|exam|marks|python|fastapi|rag|sql|javascript|api|embeddings?|photosynthesis|gravity|electricity)\b/i.exec(text)?.[0];
+  const page = message.sources?.[0]?.page;
+  const ref = Number.isInteger(page) && page > 0 ? page : null;
+  if (telugu) {
+    if (topics.costs.test(text)) return [subject ? subject + " amount ela calculate chesaru?" : "Ee total ela vachindi?", "Ye charges extra unnayi?", "Rates page number tho chupisthava?"];
+    if (subject) return [subject + " gurinchi simple ga chepthava?", subject + " ki oka example isthava?", "Deeniki sambandhinchina mukhya points enti?"];
+    return ["Dheenni simple ga chepthava?", "Oka example isthava?", ref ? "Page " + ref + " lo inka em undi?" : "Ee details ye page lo unnayi?"];
+  }
+  if (lang === "hi") return [subject ? subject + " ka kya matlab hai?" : "Isko aasaan shabdon mein samjhaoge?", "Ek misaal de sakte ho?", "Ye kis page par hai?"];
   if (/upload a pdf|not found in the uploaded/i.test(message.content))
     return ["Which files can I attach?", "How do I select a specific file?"];
-  if (topics.costs.test(text)) return ["How was the total calculated?", "Which charges are excluded?", "Which rates should I verify?"];
-  if (topics.programming.test(text)) return ["Can you walk through one example?", "Which inputs are required?", "What could fail here?"];
+  if (topics.costs.test(text)) return ["How was the total calculated?", "Which charges are excluded?", subject ? "What affects the cost of " + subject + "?" : "Which rates should I verify?"];
+  if (topics.careers.test(text)) return ["Which skills are essential?", subject ? "How should I prepare for " + subject + "?" : "What should I prepare for an interview?", "What are the eligibility criteria?"];
+  if (topics.programming.test(text)) return [subject ? "Can you show a working example of " + subject + "?" : "Can you walk through one example?", "Which inputs are required?", "What could fail here?"];
+  if (topics.construction.test(text)) return [subject ? "What specifications are given for " + subject + "?" : "Which materials are specified?", "What quantities are needed?", "What should I verify on site?"];
   if (topics.study.test(text)) return ["Which definitions should I revise?", "Can you quiz me on this topic?", "Can you give a worked example?"];
-  if (topics.careers.test(text)) return ["Which skills are essential?", "What should I prepare for an interview?", "What are the eligibility criteria?"];
-  return ["Can you explain this with an example?", "Which details support this answer?", "What should I check next?"];
+  return [subject ? "What does " + subject + " mean here?" : "Can you explain this with an example?",
+    ref ? "Which details on page " + ref + " support this?" : "Which details support this answer?",
+    subject ? "How does " + subject + " apply in practice?" : "What should I check next?"];
 }
