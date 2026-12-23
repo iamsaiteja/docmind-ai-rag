@@ -1,0 +1,38 @@
+services:
+  api:
+    build: ./backend
+    restart: unless-stopped
+    env_file: ./backend/.env
+    environment:
+      DOCMIND_DB_PATH: /data/docmind.sqlite3
+      CHROMA_PATH: /data/chroma
+      DOCMIND_BACKUP_DIR: /backup
+      DOCMIND_DURABLE: "yes"
+      CORS_ORIGINS: "${SITE_ORIGIN:-http://localhost:8080}"
+      ANONYMIZED_TELEMETRY: "False"
+    volumes:
+      - documents:/data
+      - snapshots:/backup
+  web:
+    build:
+      context: ./frontend
+      args:
+        - REACT_APP_WHATSAPP_NUMBER
+        - REACT_APP_FIREBASE_API_KEY
+        - REACT_APP_FIREBASE_AUTH_DOMAIN
+        - REACT_APP_FIREBASE_PROJECT_ID
+        - REACT_APP_FIREBASE_APP_ID
+    restart: unless-stopped
+    environment:
+      SITE_ADDRESS: "${SITE_ADDRESS:-:80}"
+    ports:
+      - "${HTTP_BIND:-127.0.0.1:8080}:80"
+      - "${HTTPS_BIND:-127.0.0.1:8443}:443"
+    depends_on:
+      - api
+    volumes:
+      - certificates:/data
+volumes:
+  documents:
+  snapshots:
+  certificates:

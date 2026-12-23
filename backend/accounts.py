@@ -76,6 +76,14 @@ def initialize_database(db, path):
                 requested_at INTEGER,
                 paid_until INTEGER NOT NULL DEFAULT 0
             );
+            CREATE TABLE IF NOT EXISTS resets (
+                user_id TEXT PRIMARY KEY REFERENCES users(id), digest TEXT UNIQUE NOT NULL, expires INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS checkouts (
+                ref TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id),
+                link_id TEXT UNIQUE, mode TEXT NOT NULL, url TEXT,
+                expires INTEGER NOT NULL, paid INTEGER NOT NULL DEFAULT 0
+            );
             CREATE TABLE IF NOT EXISTS totals (
                 name TEXT PRIMARY KEY, count INTEGER NOT NULL
             );
@@ -245,7 +253,10 @@ def add_routes(app):
         if user is None or not hmac.compare_digest(digest, user['password_hash']):
             raise HTTPException(401, 'Invalid email or password.')
         with database() as db:
-            db.execute('UPDATE users SET last_seen=? WHERE id=?', (int(time.time()), user['id']))
+            db.execute('BEGIN IMMEDIATE')
+            if not db.execute('UPDATE users SET last_seen=? WHERE id=? AND password_hash=?',
+                              (int(time.time()), user['id'], digest)).rowcount:
+                raise HTTPException(401, 'Sign in again.')
             return start_session(db, user)
 
     @app.post('/auth/firebase')
@@ -314,7 +325,8 @@ def add_routes(app):
 
     @app.get('/plans')
     def plans():
-        return {'plans': PLANS, 'billing_days': PLAN_DAYS}
+        from billing import checkout_mode
+        return {'plans': PLANS, 'billing_days': PLAN_DAYS, 'checkout': checkout_mode()}
 
     @app.post('/account/upgrade-request')
     def upgrade_request(session=Depends(require_account)):

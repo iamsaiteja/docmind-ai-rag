@@ -1,3 +1,4 @@
+import { Estimates, ShareAnswer } from "./BuilderTools";
 import React, { useState, useRef, useEffect, useCallback } from "react";
 import { AssistantText, MessageActions, Sources } from "./ChatMessages";
 
@@ -127,8 +128,11 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
   const [question, setQuestion] = useState("");
   const [messages, setMessages] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [agent, setAgent] = useState(false);
+  const [agentStatus, setAgentStatus] = useState("");
   const [slowReply, setSlowReply] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [estimates, setEstimates] = useState(false);
   const [attached, setAttached] = useState(workspace.files);
   const [selectedFile, setSelectedFile] = useState(workspace.files.length === 1 ? workspace.files[0] : null);
   const [error, setError] = useState("");
@@ -209,7 +213,7 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
 
   const newChat = useCallback(() => {
     cancelActiveReply();
-    setMessages([]); setChatId(null); setError(""); setAttached([]);
+    setAgent(false); setMessages([]); setChatId(null); setError(""); setSelectedFile(null);
     setEditingIdx(null); setSidebarOpen(false);
   }, [cancelActiveReply]);
 
@@ -219,8 +223,8 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
     setChats((prev) => {
       const title = msgs.find((m) => m.role === "user")?.content.slice(0, 40) || "New chat";
       const exists = prev.some((c) => c.id === id);
-      if (exists) return prev.map((c) => (c.id === id ? { ...c, messages: msgs, title: c.title || title } : c));
-      return [{ id, title, messages: msgs, pinned: false }, ...prev];
+      if (exists) return prev.map((c) => (c.id === id ? { ...c, messages: msgs, document: selectedFile, title: c.title || title } : c));
+      return [{ id, title, messages: msgs, document: selectedFile, pinned: false }, ...prev];
     });
     return id;
   };
@@ -233,6 +237,8 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
 
   const loadChat = (c) => {
     cancelActiveReply();
+    setAgent(false);
+    setSelectedFile(attached.includes(c.document) ? c.document : null);
     setMessages(c.messages.map((m) => ({ ...m, animate: false, streaming: false })));
     setChatId(c.id); setError(""); setSidebarOpen(false); setEditingIdx(null);
   };
@@ -246,9 +252,17 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
     setChats((p) => p.map((c) => c.id === id ? { ...c, pinned: !c.pinned } : c));
   };
   const clearAll = () => { setChats([]); newChat(); setShowSettings(false); };
-  const removeAttached = (name) => {
-    setAttached((files) => files.filter((file) => file !== name));
-    setSelectedFile((selected) => selected === name ? null : selected);
+  const removeAttached = async (name) => {
+    if (loading || uploading || !window.confirm("Delete " + name + " from your search index? Existing chats and backups will retain their copies.")) return;
+    setUploading(true);
+    setError("");
+    try {
+      await api.delete("/documents", { params: { filename: name } });
+      setAttached(files => files.filter(file => file !== name));
+      setSelectedFile(selected => selected === name ? null : selected);
+    } catch (err) {
+      setError(err.response?.data?.detail || "Could not delete the file.");
+    } finally { setUploading(false); }
   };
 
   // Export current chat as Markdown
@@ -311,6 +325,7 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buf = "", content = "", sources = [];
+    const steps = [];
     streamRef.current = { content: "", sources: [] };
     let complete = false;
 
@@ -326,13 +341,21 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
           if (!line) continue;
           let data;
           try { data = JSON.parse(line.slice(6)); } catch { continue; }
-          if (data.type === "sources") {
+          if (data.type === "step" && payload.agent) {
+            steps.push(data.label);
+            setAgentStatus(data.label);
+            onDelta();
+          } else if (data.type === "sources") {
+            if (payload.agent) {
+              setAgentStatus("Preparing answer…");
+              onDelta();
+            }
             sources = data.sources || [];
           } else if (data.type === "delta") {
             onDelta();
             content += data.text;
-            streamRef.current = { content, sources };
-            setMessages([...base, { role: "assistant", content, sources, streaming: true }]);
+            streamRef.current = { content, sources, steps };
+            setMessages([...base, { role: "assistant", content, sources, steps, streaming: true }]);
           } else if (data.type === "done") {
             complete = true;
             break;
@@ -346,7 +369,7 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
     }
 
     if (!complete || !content.trim()) throw new Error("incomplete-stream");
-    const final = [...base, { role: "assistant", content, sources, animate: false }];
+    const final = [...base, { role: "assistant", content, sources, steps, animate: false }];
     if (abortRef.current === controller) setMessages(final);
     return final;
   };
@@ -368,6 +391,7 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
       return;
     }
 
+    setAgentStatus(agent ? "Choosing a tool…" : "");
     setMessages(base);
     setLoading(true);
     setSlowReply(false);
@@ -393,24 +417,25 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
       .filter((m) => !m.isError && m.content)
       .slice(-8)
       .map((m) => ({ role: m.role, content: m.content.slice(0, 12000) }));
-    const payload = { question: q, model, history, document: selectedFile };
+    const payload = { question: q, model, history, document: selectedFile, agent: agent && !guest };
 
     try {
       let final;
       try {
         final = await askStream(payload, base, controller, () => {
           clearTimeout(slowTimer);
-          setDeadline(STREAM_IDLE_TIMEOUT);
+          setDeadline(payload.agent ? FIRST_REPLY_TIMEOUT : STREAM_IDLE_TIMEOUT);
         });
       } catch (e) {
         if (e.message !== "no-stream") throw e;
+        if (payload.agent) setDeadline(210000);
         const { data } = await api.post(
           "/ask",
           payload,
-          { signal: controller.signal }
+          { signal: controller.signal, ...(payload.agent ? { timeout: 210000 } : {}) }
         );
         if (data.error || !data.answer?.trim()) throw new Error(data.error || "empty-reply");
-        final = [...base, { role: "assistant", content: data.answer, sources: data.sources || [] }];
+        final = [...base, { role: "assistant", content: data.answer, sources: data.sources || [], steps: data.steps || [] }];
         if (abortRef.current === controller) setMessages(final);
       }
       if (abortRef.current === controller) saveChat(final);
@@ -424,7 +449,8 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
         const detail = String(e.response?.status || e.message);
         const content = timedOut ? t.replyTimeout
           : /503|busy/i.test(detail) ? t.replyBusy
-          : /429|quota/i.test(detail) ? t.rateLimit : t.replyFailed;
+          : /429|quota/i.test(detail) ? t.rateLimit
+          : payload.agent ? "Agent could not finish. Check your file or turn off Agent mode and retry." : t.replyFailed;
         final.push({ role: "assistant", content, sources: [], isError: true });
       }
       setMessages(final);
@@ -737,13 +763,24 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
                           ? <div className="text-[15px] text-brand bg-page border border-brand/25 rounded-xl px-4 py-2.5">{m.content}</div>
                           : <AssistantText text={m.content} animate={m.animate} streaming={m.streaming} onTick={scrollToBottom} t={t} />
                         }
+                        {!m.isError && !m.streaming && Array.isArray(m.steps) && m.steps.length > 0 && (
+                          <details className="mt-2 text-xs text-ink/75">
+                            <summary className="cursor-pointer font-semibold">Agent activity · {m.steps.length}</summary>
+                            <ol className="list-decimal pl-5 mt-1 space-y-1">
+                              {m.steps.map((step, index) => <li key={index}>{String(step)}</li>)}
+                            </ol>
+                          </details>
+                        )}
                         {!m.isError && !m.streaming && <Sources sources={m.sources} t={t} />}
                         {!m.isError && !m.streaming && !m.animate && !loading && (
+                          <>
+                          <ShareAnswer text={m.content} />
                           <MessageActions
                             content={m.content}
                             onRegenerate={() => regenerate(i)}
                             t={t}
                           />
+                          </>
                         )}
                       </div>
                     </div>
@@ -759,7 +796,7 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
                           <span key={d} className="w-2 h-2 rounded-full bg-accent water-dot" style={{ animationDelay: `${d * 0.18}s` }} />
                         ))}
                       </div>
-                      <span role="status" className="text-[13px] text-ink/70">{slowReply ? t.slowReply : t.thinking}</span>
+                      <span role="status" className="text-[13px] text-ink/70">{agentStatus || (slowReply ? t.slowReply : t.thinking)}</span>
                     </div>
                   </div>
                 )}
@@ -784,14 +821,27 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
         {/* Composer */}
         <div className="shrink-0 px-3 md:px-5 pb-3 md:pb-5 pt-2">
           <div className="max-w-3xl mx-auto">
+            {estimates && <Estimates api={api} close={() => setEstimates(false)} />}
+            {!guest && <div className="flex flex-wrap items-center justify-between gap-2 pb-2 text-xs">
+              <span className="w-full sm:w-auto sm:flex-1 truncate text-ink/70">{selectedFile ? "Searching · " + selectedFile : attached.length ? "Search all files · tap a name to focus" : "Your documents"}</span>
+              <button type="button" aria-pressed={agent} disabled={loading || uploading}
+                onClick={() => setAgent((on) => !on)}
+                className={`shrink-0 border px-3 py-2 rounded-xl font-semibold ${agent ? "border-brand text-brand bg-brand/10" : "border-ink/20"}`}>
+                Agent mode{agent ? " ✓" : ""}
+              </button>
+              <button className="shrink-0 border border-ink/20 px-3 py-2 rounded-xl font-semibold" onClick={() => setEstimates(true)}>BOQ &amp; Excel</button>
+            </div>}
+            {!guest && agent && <p className="text-xs text-ink/75 pb-2">
+              Search files and calculate BOQ totals in up to 3 steps. May take longer.
+            </p>}
             {(attached.length > 0 || uploading || error) && (
-              <div className="flex flex-wrap gap-2 items-center mb-2 px-1">
+              <div className="flex flex-wrap gap-2 items-center mb-2 px-1 max-h-24 overflow-auto">
                 {attached.map((name) => (
                   <span key={name} className={`inline-flex items-center gap-1.5 text-[12px] glass-light border px-2.5 py-1 rounded-lg ${selectedFile === name ? "border-brand text-brand" : "border-ink/10 text-ink/70"}`}>
                     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><path d="M14 2v6h6"/></svg>
                     <button className="truncate max-w-[120px] md:max-w-[160px]" title={name} aria-pressed={selectedFile === name}
                       onClick={() => setSelectedFile(selectedFile === name ? null : name)}>{name}</button>
-                    <button onClick={() => removeAttached(name)} className="ml-0.5 text-ink/70 hover:text-brand transition" aria-label={`Hide ${name}`}>
+                    <button onClick={() => removeAttached(name)} className="ml-0.5 text-ink/70 hover:text-brand transition" disabled={loading || uploading} aria-label={`Delete ${name}`} title="Delete file">
                       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M18 6L6 18M6 6l12 12"/></svg>
                     </button>
                   </span>
@@ -828,7 +878,7 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
                 onChange={(e) => setQuestion(e.target.value)}
                 rows={1}
                 onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask(); } }}
-                placeholder={t.messageDocMind}
+                placeholder={agent ? "Try 50 bags at ₹400 each" : t.messageDocMind}
                 className="min-w-0 flex-1 bg-transparent outline-none resize-none text-base py-1.5 max-h-44 placeholder:text-ink/70"
               />
 
