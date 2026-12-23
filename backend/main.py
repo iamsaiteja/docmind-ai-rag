@@ -81,6 +81,7 @@ class QuestionRequest(BaseModel):
     model: str = 'gemini-2.5-flash-lite'
     history: list[ChatMessage] = Field(default_factory=list, max_length=10)
     document: str | None = Field(default=None, max_length=120)
+    agent: bool = False
 
 class TitleRequest(BaseModel):
     question: str = Field(min_length=1, max_length=4000, pattern=r'\S')
@@ -414,8 +415,75 @@ def empty_answer(context, question):
     return 'Upload a PDF or image to ask questions about it.'
 
 
+def agent_events(request, session):
+    # Bind access scope on the server. The planner can only supply the search string.
+    import doc_agent
+    model = request.model if request.model in ALLOWED_MODELS else 'gemini-2.5-flash-lite'
+    def retrieve(query):
+        return retrieve_context(query, session['owner'], (), request.document)
+
+    prompt = build_prompt(request.question, '', request.history)
+    for event in doc_agent.run(generation_client().models, model, request.question, prompt, retrieve):
+        if event['type'] == 'step':
+            yield event
+            continue
+        if event['type'] == 'clarify':
+            text = ('Quantity, unit rate cheppu leda quotation upload cheyyi.'
+                    if ROMAN_TELUGU.search(request.question) else
+                    'Please provide the quantity and unit rate or upload the quote.')
+            yield {'type': 'delta', 'text': text}
+            break
+        sources, context = event['sources'], event['context']
+        yield {'type': 'sources', 'sources': sources}
+        if not context:
+            yield {'type': 'delta', 'text': empty_answer(context, request.question)}
+            break
+        instructions = answer_instructions(request.question) + doc_agent.ANSWER
+        chunks = generate(build_prompt(request.question, context, request.history, sources), model,
+                          stream=True, system_instruction=instructions)
+        answered = False
+        for chunk in chunks:
+            if chunk.text:
+                answered = answered or bool(chunk.text.strip())
+                yield {'type': 'delta', 'text': chunk.text}
+        if not answered:
+            raise ValueError('Empty agent answer')
+    yield {'type': 'done'}
+
+
+def agent_response(request, session, streaming):
+    require_account(session)
+    limit_questions(session)
+    def events():
+        try:
+            yield from agent_events(request, session)
+        except Exception as error:
+            logger.warning('Agent failed (%s)', type(error).__name__)
+            if not streaming and isinstance(error, HTTPException):
+                raise
+            yield {'type': 'error', 'message': 'Agent could not complete this request. Try regular chat.'}
+
+    if streaming:
+        return StreamingResponse(('data: ' + json.dumps(e, ensure_ascii=False) + '\n\n' for e in events()),
+                                 media_type='text/event-stream',
+                                 headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'})
+    result = {'question': request.question, 'answer': '', 'sources': [], 'steps': []}
+    for event in events():
+        if event['type'] == 'step':
+            result['steps'].append(event['label'])
+        elif event['type'] == 'delta':
+            result['answer'] += event['text']
+        elif event['type'] == 'sources':
+            result['sources'] = event['sources']
+        elif event['type'] == 'error':
+            raise HTTPException(502, event['message'])
+    return result
+
+
 @app.post('/ask')
 def ask(request: QuestionRequest, session=Depends(require_session)):
+    if request.agent:
+        return agent_response(request, session, streaming=False)
     limit_questions(session)
     context, sources = context_for(request, session)
     if not context:
@@ -432,6 +500,8 @@ def ask(request: QuestionRequest, session=Depends(require_session)):
 
 @app.post('/ask-stream')
 def ask_stream(request: QuestionRequest, session=Depends(require_session)):
+    if request.agent:
+        return agent_response(request, session, streaming=True)
     limit_questions(session)
     context, sources = context_for(request, session)
     def event(data):

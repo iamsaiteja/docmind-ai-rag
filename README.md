@@ -11,6 +11,18 @@ Start with the [self-hosting guide](SELF_HOSTING.md) for the Compose setup, back
 - Open **BOQ & Excel** after signing in. Download the sample, replace its rows with plain values, calculate totals and export the comparison. Enter one supplier per row with item, unit, quantity and INR rate. Totals round each line to the nearest paise. A winner is shown only for identical sets of items, units and quantities. Check taxes, freight and specifications separately. The workbook is processed independently of the AI index.
 - Share short answers on WhatsApp after review. Configure the optional team demo link in the self-hosted build.
 
+## Agent mode
+
+Sign in and turn on **Agent mode** beside **BOQ & Excel**. Select one quote to restrict the search or leave the file selection empty to search your account. Try “Find the cement rate per bag in the quote and calculate the cost of 50 bags.” For arithmetic alone, try “50 bags at ₹400 each. What is the total?” Open **Agent activity** below the answer to check the searches and calculated totals. Starting or opening another chat switches the mode off.
+
+The optional `agent: true` field works on both `POST /ask` and `POST /ask-stream`. The JSON response includes `steps`. The stream adds `step` events with a `label` before the usual answer. Ordinary chat remains the default. Each agent request uses one question from the existing quota. LangGraph asks Gemini for up to three tool decisions and then requests a final answer when there is evidence. This can take longer and increase provider costs. Each decision may send recent chat context and earlier tool results to Gemini.
+
+- **Document search** uses the signed-in account and selected file. Gemini can change the search terms after a weak result. Repeated calls stop the loop.
+- **BOQ total** multiplies up to 20 quantity and INR rate pairs per call and rounds each line to paise before summing. The server checks that the numbers occur in the current question or retrieved text. Check the item, unit and rate pairing against the quote before relying on a total. The separate Excel calculator still handles workbook uploads.
+- Tools are read-only. They cannot delete files, contact suppliers, share answers or make payments. The graph keeps no cross-request state.
+
+Run `python -m pytest tests/test_agent.py -q` from `backend/` for offline checks with scripted Gemini responses. For a live check, use a test account and a non-sensitive PDF containing “Cement costs ₹400 per bag.” Ask the first question above, then verify the source page and a ₹20,000 calculator result. This needs a configured Gemini key.
+
 ## Access
 
 | Role | Features |
