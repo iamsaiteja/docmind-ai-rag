@@ -1,0 +1,27 @@
+name: Fine-tune tool router
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/docmind-mlops]
+    paths: ["training/**", ".github/workflows/router.yml"]
+permissions:
+  contents: read
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install -r training/requirements.txt
+      - run: python training/train.py
+        env:
+          HF_HUB_DISABLE_XET: "1"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: docmind-router
+          path: router/
+          retention-days: 30
