@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 from pypdf import PdfReader, PdfWriter
 
 import answer_options
+import chat_help
 import governance
 import observability
 from accounts import require_admin
@@ -112,6 +113,7 @@ class QuestionRequest(BaseModel):
     history: list[ChatMessage] = Field(default_factory=list, max_length=10)
     document: str | None = Field(default=None, max_length=120)
     agent: bool = False
+    general_if_empty: bool = False
     compare_with: str | None = Field(default=None, min_length=1, max_length=120)
     follow_ups: bool = False
     overview: bool = False
@@ -568,18 +570,52 @@ def agent_response(request, session, streaming):
     return result
 
 
+def help_response(request, session, streaming):
+    if session['user_id'] is None or request.compare_with:
+        return None
+    help_item = chat_help.file_help(request)
+    if not help_item:
+        return None
+    answer, questions = help_item
+    if not streaming:
+        return {'question': request.question, 'answer': answer, 'sources': [],
+                'questions': questions if request.follow_ups else [], 'file_help': True}
+    events = [{'type': 'sources', 'sources': [], 'file_help': True},
+              {'type': 'delta', 'text': answer}]
+    if request.follow_ups:
+        events.append({'type': 'suggestions', 'questions': questions})
+    events.append({'type': 'done'})
+    return StreamingResponse(('data: ' + json.dumps(e) + '\n\n' for e in events),
+                             media_type='text/event-stream', headers={'Cache-Control': 'no-store'})
+
+
+def chat_input(request, session):
+    context, sources = context_for(request, session)
+    # Empty index and failed retrieval have different meanings. Never fall back
+    # on a miss, a deleted selection, an overview request or a storage error.
+    if (context == '' and not sources and request.general_if_empty and session['user_id']
+            and not request.document and not request.overview):
+        return '', [], chat_help.GENERAL
+    if not context:
+        return context, [], None
+    return context, sources, answer_instructions(request.question)
+
+
 @app.post('/ask')
 def ask(request: QuestionRequest, session=Depends(require_session)):
+    help_result = help_response(request, session, streaming=False)
+    if help_result is not None:
+        return help_result
     if request.agent or request.compare_with:
         return agent_response(request, session, streaming=False)
     limit_questions(session)
-    context, sources = context_for(request, session)
-    if not context:
+    context, sources, policy = chat_input(request, session)
+    if policy is None:
         return {'question': request.question, 'answer': empty_answer(context, request.question), 'sources': []}
     try:
         model = request.model if session['user_id'] and request.model in ALLOWED_MODELS else 'gemini-2.5-flash-lite'
         result = generate(build_prompt(request.question, context, request.history, sources), model,
-                          system_instruction=answer_instructions(request.question) + answer_options.extra_instructions(request))
+                          system_instruction=policy + answer_options.extra_instructions(request))
         if request.follow_ups:
             answer, questions = answer_options.split_result(result.text)
             return {'question': request.question, 'answer': answer, 'sources': sources, 'questions': questions}
@@ -591,18 +627,21 @@ def ask(request: QuestionRequest, session=Depends(require_session)):
 
 @app.post('/ask-stream')
 def ask_stream(request: QuestionRequest, session=Depends(require_session)):
+    help_result = help_response(request, session, streaming=True)
+    if help_result is not None:
+        return help_result
     if request.agent or request.compare_with:
         return agent_response(request, session, streaming=True)
     limit_questions(session)
-    context, sources = context_for(request, session)
+    context, sources, policy = chat_input(request, session)
     def stream():
         yield {'type': 'sources', 'sources': sources}
-        if not context:
+        if policy is None:
             yield {'type': 'delta', 'text': empty_answer(context, request.question)}
         else:
             try:
                 model = request.model if session['user_id'] and request.model in ALLOWED_MODELS else 'gemini-2.5-flash-lite'
-                instructions = answer_instructions(request.question) + answer_options.extra_instructions(request)
+                instructions = policy + answer_options.extra_instructions(request)
                 for chunk in generate(build_prompt(request.question, context, request.history, sources), model,
                                       stream=True, system_instruction=instructions):
                     if chunk.text:
