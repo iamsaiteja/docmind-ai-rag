@@ -1,0 +1,19 @@
+name: Mobile chat diagnosis
+on:
+  push:
+    branches: [qa/mobile-chat-check]
+    paths: ['deploy/mobile_check.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  mobile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install playwright requests reportlab
+      - run: python -u deploy/mobile_check.py
