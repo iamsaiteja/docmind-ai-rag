@@ -1,0 +1,20 @@
+name: Kubernetes smoke
+on:
+  pull_request:
+    paths: ["backend/**", "frontend/**", "deploy/**", ".github/workflows/cluster.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  kind:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t docmind-api:review backend
+      - run: docker build -t docmind-web:review frontend
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: docmind-ci
+      - run: kind load docker-image --name docmind-ci docmind-api:review docmind-web:review
+      - run: bash deploy/smoke.sh

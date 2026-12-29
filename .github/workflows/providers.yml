@@ -1,0 +1,27 @@
+name: Live provider checks
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/docmind-mlops]
+    paths: [deploy/guest_check.py, deploy/check_azure.py]
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python deploy/guest_check.py
+  azure:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install langgraph pydantic httpx
+      - run: PYTHONPATH=backend python deploy/check_azure.py
+        env:
+          AZURE_CHAT_KEY: ${{ secrets.AZURE_CHAT_KEY }}
+          AZURE_CHAT_COMPLETIONS_URL: ${{ secrets.AZURE_CHAT_COMPLETIONS_URL }}
+          AZURE_CHAT_DEPLOYMENT: ${{ secrets.AZURE_CHAT_DEPLOYMENT }}

@@ -1,0 +1,17 @@
+name: Retrieval evaluation
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ["backend/**", ".github/workflows/evaluation.yml"]
+permissions:
+  contents: read
+jobs:
+  ragas:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install ragas==0.4.4
+      - run: python backend/evaluate_retrieval.py

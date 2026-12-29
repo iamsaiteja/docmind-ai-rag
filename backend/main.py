@@ -24,6 +24,7 @@ from pypdf import PdfReader, PdfWriter
 
 import answer_options
 import governance
+import observability
 from accounts import require_admin
 import backups
 import billing
@@ -472,12 +473,16 @@ def empty_answer(context, question):
 def agent_events(request, session):
     # Bind access scope on the server. The planner can only supply the search string.
     import doc_agent
+    import rate_agent
     model = request.model if request.model in ALLOWED_MODELS else 'gemini-2.5-flash-lite'
     def retrieve(query):
         return retrieve_context("summary" if request.overview else query, session['owner'], (), request.document)
 
-    prompt = build_prompt(request.question, '', request.history)
-    for event in doc_agent.run(generation_client().models, model, request.question, prompt, retrieve):
+    def rates(args):
+        return rate_agent.query(args, get_collection(), session['owner'], request.document)
+
+    prompt = build_prompt(request.question, '', request.history) + rate_agent.hint(request.question)
+    for event in doc_agent.run(generation_client().models, model, request.question, prompt, retrieve, rates):
         if event['type'] == 'step':
             yield event
             continue
@@ -523,6 +528,7 @@ def agent_response(request, session, streaming):
         kind = 'compare' if request.compare_with else 'agent'
         if request.compare_with and os.getenv('DOCMIND_REVIEW_PROVIDER') == 'azure':
             model = 'azure'
+        span = observability.begin(kind, model)
         try:
             if request.compare_with:
                 import review
@@ -540,6 +546,7 @@ def agent_response(request, session, streaming):
         else:
             audit['status'] = 'complete'
         finally:
+            observability.finish(span, audit, start)
             governance.record(request.question, start, kind, model, audit['status'], audit['usage'])
 
     if streaming:
