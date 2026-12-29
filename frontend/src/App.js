@@ -586,7 +586,10 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
   const quickSend = !question.trim() && Boolean(defaultQuestion);
   const samples = guest
     ? ["When does the library open?", "How many books can I borrow?", "How do I get a library card?"]
-    : [imageFocus ? t.imagePrompt : t.summarize, t.explainEli5, t.listKeyPoints];
+    : attached.length ? [imageFocus ? t.imagePrompt : t.summarize, t.explainEli5, t.listKeyPoints]
+    : lang === "te" ? ["PDF ela upload cheyali?", "File ela select cheyali?", "Photo ela upload cheyali?"]
+    : lang === "hi" ? ["PDF kaise upload karu?", "File kaise select karu?", "Photo kaise upload karu?"]
+    : ["Which files can I attach?", "How do I select a specific file?", "How do I add a photo?"];
 
   /* ════════════════════════════════════════════════════
      RENDER
