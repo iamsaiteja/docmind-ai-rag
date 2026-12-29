@@ -34,25 +34,45 @@ def delay(error):
     return seconds
 
 
+def _retry(error, started):
+    wait = delay(error)
+    if wait is None or time.monotonic() - started + wait > 25:
+        raise error
+    logger.warning('Gemini retry status=%s delay=%s', status(error), wait)
+    time.sleep(wait)
+
+
 def stream(factory):
     started = time.monotonic()
-    emitted = False
     try:
-        for chunk in factory():
-            emitted = True
-            yield chunk
-        return
-    except Exception as exc:
-        wait = delay(exc)
-        if emitted or wait is None or time.monotonic() - started + wait > 25:
-            raise
-        logger.warning('Gemini retry status=%s delay=%s', status(exc), wait)
-    time.sleep(wait)
-    yield from factory()
+        response = factory()
+    except Exception as error:
+        _retry(error, started)
+        return factory()
+
+    def chunks():
+        emitted = False
+        try:
+            for chunk in response:
+                emitted = True
+                yield chunk
+            return
+        except Exception as error:
+            if emitted:
+                raise
+            _retry(error, started)
+        yield from factory()
+
+    return chunks()
 
 
 def call(factory):
-    return next(stream(lambda: iter([factory()])))
+    started = time.monotonic()
+    try:
+        return factory()
+    except Exception as error:
+        _retry(error, started)
+    return factory()
 
 
 def failure(error, fallback):

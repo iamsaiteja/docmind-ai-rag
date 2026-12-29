@@ -58,3 +58,16 @@ def test_report_rate_limit(client, monkeypatch, agent, caplog):
     normal=client.post('/ask',headers=auth,json=payload)
     assert normal.status_code==429
     assert 'private-canary' not in r.text+normal.text+caplog.text
+
+
+def test_initial_stream_request_is_eager(monkeypatch):
+    calls = []
+    monkeypatch.setattr(retry.time, 'sleep', lambda _: None)
+    def invoke():
+        calls.append(1)
+        if len(calls) == 1:
+            raise limited()
+        return iter(['answer'])
+    stream = retry.stream(invoke)
+    assert len(calls) == 2
+    assert list(stream) == ['answer']
