@@ -69,3 +69,13 @@ def test_no_files_chat(client, monkeypatch, endpoint):
         json=dict(question="Invoice total?", general_if_empty=True),
     )
     assert "Not found in the uploaded documents" in r.text
+
+
+@pytest.mark.parametrize("language,questions", [
+    ("te", ["PDF ela upload cheyali?", "File ela select cheyali?", "Photo ela upload cheyali?"]),
+    ("hi", ["PDF kaise upload karu?", "File kaise select karu?", "Photo kaise upload karu?"]),
+])
+def test_localized_starters(language, questions):
+    answers = [main.chat_help.file_help(main.QuestionRequest(question=q))[0] for q in questions]
+    assert len(set(answers)) == 3
+    assert ("nokku" if language == "te" else "dabao") in answers[0]
