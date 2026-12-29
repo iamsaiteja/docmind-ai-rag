@@ -907,7 +907,7 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
                 </select>
               </label> : "Select a file to compare it with a second upload."}
               <p>{second ? "Ask about one item. Compares source lines without chat history. Up to 3 model calls."
-                : "Search files and calculate BOQ totals in up to 3 steps."}</p>
+                : "Search files, compare listed rates with SQL or calculate totals. Try “Lowest cement rate per bag?”"}</p>
             </div>}
             {uploading && <div className="mb-2 text-xs text-ink" role="status">
               {queue.length ? <>

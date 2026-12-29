@@ -20,6 +20,7 @@ jobs:
       - run: python training/train.py
         env:
           HF_HUB_DISABLE_XET: "1"
+      - run: pip install pydantic && PYTHONPATH=backend python training/smoke.py
       - uses: actions/upload-artifact@v4
         with:
           name: docmind-router

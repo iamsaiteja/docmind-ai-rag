@@ -2,7 +2,7 @@ name: Live provider checks
 on:
   workflow_dispatch:
   push:
-    branches: [feature/evidence-review]
+    branches: [feature/docmind-mlops]
     paths: [deploy/guest_check.py, deploy/check_azure.py]
 permissions:
   contents: read
