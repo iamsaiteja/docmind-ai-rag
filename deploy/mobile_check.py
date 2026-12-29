@@ -30,6 +30,19 @@ def test(page):
         page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"),
     )
 
+    starters = [
+        "Which files can I attach?",
+        "How do I select a specific file?",
+        "How do I add a photo?",
+    ]
+    check(
+        "no premature summary",
+        page.get_by_text("Summarize this document", exact=True).count() == 0,
+    )
+    for prompt in starters:
+        page.get_by_role("button", name=prompt, exact=True).click(timeout=8000)
+        check(prompt + " draft", box.input_value() == prompt)
+
     def ask(text, pattern, source=False):
         box.fill(text)
         with (
