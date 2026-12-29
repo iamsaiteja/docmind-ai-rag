@@ -24,6 +24,7 @@ from pypdf import PdfReader, PdfWriter
 
 import answer_options
 import chat_help
+import provider_retry
 import governance
 import observability
 from accounts import require_admin
@@ -167,8 +168,12 @@ def generate(prompt, model, stream=False, system_instruction=None):
         instruction, media = prompt
         prompt = [instruction, types.Part.from_bytes(**media)]
     invoke = models.generate_content_stream if stream else models.generate_content
-    return invoke(model=model, contents=prompt,
-                  config=types.GenerateContentConfig(system_instruction=system_instruction))
+    def request():
+        return invoke(model=model, contents=prompt,
+                      config=types.GenerateContentConfig(system_instruction=system_instruction))
+    if isinstance(prompt, list):
+        return request()
+    return provider_retry.stream(request) if stream else provider_retry.call(request)
 
 
 def visual_result(instruction, data, media_type):
@@ -540,10 +545,10 @@ def agent_response(request, session, streaming):
             yield from (answer_options.separate_questions(source) if request.follow_ups else source)
         except Exception as error:
             audit['status'] = 'error'
-            logger.warning('Agent failed (%s)', type(error).__name__)
             if not streaming and isinstance(error, HTTPException):
                 raise
-            yield {'type': 'error', 'message': 'Agent could not complete this request. Try regular chat.'}
+            code, message = provider_retry.failure(error, 'Agent could not complete this request. Try regular chat.')
+            yield {'type': 'error', 'status': code, 'message': message}
 
         else:
             audit['status'] = 'complete'
@@ -566,7 +571,7 @@ def agent_response(request, session, streaming):
         elif event['type'] == 'suggestions':
             result['questions'] = event['questions']
         elif event['type'] == 'error':
-            raise HTTPException(502, event['message'])
+            raise HTTPException(event.get('status', 502), event['message'])
     return result
 
 
@@ -621,8 +626,8 @@ def ask(request: QuestionRequest, session=Depends(require_session)):
             return {'question': request.question, 'answer': answer, 'sources': sources, 'questions': questions}
         return {'question': request.question, 'answer': result.text, 'sources': sources}
     except Exception as error:
-        logger.warning('Answer generation failed (%s)', type(error).__name__)
-        raise HTTPException(502, 'Answer generation failed. Please retry.')
+        code, message = provider_retry.failure(error, 'Answer generation failed. Please retry.')
+        raise HTTPException(code, message)
 
 
 @app.post('/ask-stream')
@@ -647,8 +652,8 @@ def ask_stream(request: QuestionRequest, session=Depends(require_session)):
                     if chunk.text:
                         yield {'type': 'delta', 'text': chunk.text}
             except Exception as error:
-                logger.warning('Streaming failed (%s)', type(error).__name__)
-                yield {'type': 'error', 'message': 'Answer generation failed. Please retry.'}
+                code, message = provider_retry.failure(error, 'Answer generation failed. Please retry.')
+                yield {'type': 'error', 'status': code, 'message': message}
                 return
         yield {'type': 'done'}
     events = answer_options.separate_questions(stream()) if request.follow_ups else stream()
