@@ -86,7 +86,7 @@ def test(page):
     with page.expect_response(
         lambda r: r.url == API + "/upload-pdf" and r.request.method == "POST"
     ) as uploaded:
-        page.locator('input[accept*="application/pdf"]').set_input_files(
+        page.locator('input[accept="application/pdf,.pdf"]').set_input_files(
             dict(name=FILE, mimeType="application/pdf", buffer=data.getvalue())
         )
     upload = uploaded.value
