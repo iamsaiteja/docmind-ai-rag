@@ -363,7 +363,7 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
     const steps = [];
     let questions = [];
     streamRef.current = { content: "", sources: [] };
-    let complete = false;
+    let complete = false, fileHelp = false;
 
     try {
       while (!complete) {
@@ -387,6 +387,7 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
               onDelta();
             }
             sources = data.sources || [];
+            fileHelp = Boolean(data.file_help);
           } else if (data.type === "delta") {
             onDelta();
             content += data.text;
@@ -407,7 +408,7 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
     }
 
     if (!complete || !content.trim()) throw new Error("incomplete-stream");
-    const final = [...base, { role: "assistant", content: content.trimEnd(), sources, steps, questions, animate: false }];
+    const final = [...base, { role: "assistant", content: content.trimEnd(), sources, steps, questions, fileHelp, animate: false }];
     if (abortRef.current === controller) setMessages(final);
     return final;
   };
@@ -457,6 +458,7 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
       .map((m) => ({ role: m.role, content: m.content.slice(0, 12000) }));
     const payload = { question: q, model, history, document: selectedFile, agent: agent && !guest,
       ...(agent && !guest && second && selectedFile ? { compare_with: second } : {}),
+      general_if_empty: !guest && !agent && !attached.length,
       follow_ups: !second, preferences: hints, overview: q === defaultQuestion && Boolean(defaultQuestion) };
 
     try {
@@ -475,7 +477,7 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
           { signal: controller.signal, ...(payload.agent ? { timeout: 210000 } : {}) }
         );
         if (data.error || !data.answer?.trim()) throw new Error(data.error || "empty-reply");
-        final = [...base, { role: "assistant", content: data.answer, sources: data.sources || [], steps: data.steps || [], questions: data.questions || [] }];
+        final = [...base, { role: "assistant", content: data.answer, sources: data.sources || [], steps: data.steps || [], questions: data.questions || [], fileHelp: Boolean(data.file_help), animate: false }];
         if (abortRef.current === controller) setMessages(final);
       }
       if (abortRef.current === controller) saveChat(final);
@@ -747,7 +749,7 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
               <div className="flex flex-col items-center justify-center text-center mt-2 sm:mt-16 md:mt-24 px-1 sm:px-4">
                 <div className="w-14 h-14 rounded-2xl glossy-icon flex items-center justify-center text-ink text-2xl font-bold mb-5">D</div>
                 <h1 className="text-2xl md:text-4xl font-semibold tracking-tight shimmer-text">{defaultQuestion ? t.readyAsk : t.howCanIHelp}</h1>
-                <p className="text-ink/70 mt-2 text-sm">{guest ? "Try a question about the sample library guide." : defaultQuestion ? (imageFocus ? t.sendImage : t.sendSummary) : "Upload a PDF or image to ask questions about it."}</p>
+                <p className="text-ink/70 mt-2 text-sm">{guest ? "Try a question about the sample library guide." : defaultQuestion ? (imageFocus ? t.sendImage : t.sendSummary) : "Ask a general question or tap + to add a PDF or image."}</p>
                 {!guest && !attached.length && <button onClick={() => fileRef.current?.click()} disabled={uploading}
                   className="glossy-btn mt-5 rounded-xl px-5 py-2.5 text-sm font-semibold">
                   {t.uploadFile}
@@ -825,7 +827,7 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
                         {!m.isError && !m.streaming && <Sources sources={m.sources} t={t} />}
                         {!m.isError && !m.streaming && !m.animate && !loading && (
                           <>
-                          {i === messages.length - 1 && m.content && (
+                          {i === messages.length - 1 && m.content && (!m.fileHelp || m.questions?.length > 0) && (
                             <section aria-label={t.related} className="my-3">
                               <h3 className="text-xs font-semibold mb-1.5 text-ink/70">{t.related}</h3>
                               <div className="flex flex-col gap-1.5 items-start">
