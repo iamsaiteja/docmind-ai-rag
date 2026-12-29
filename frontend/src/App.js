@@ -1,3 +1,4 @@
+import AgentMetrics from "./AgentMetrics";
 import { nextQuestions, preferences } from "./conversation";
 import { uploadFiles } from "./uploads";
 import { Estimates, ShareAnswer } from "./BuilderTools";
@@ -135,6 +136,7 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
   const [question, setQuestion] = useState("");
   const [messages, setMessages] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [second, setSecond] = useState("");
   const [agent, setAgent] = useState(false);
   const [agentStatus, setAgentStatus] = useState("");
   const [slowReply, setSlowReply] = useState(false);
@@ -235,7 +237,7 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
 
   const newChat = useCallback(() => {
     cancelActiveReply();
-    setAgent(false); setMessages([]); setChatId(null); setError(""); setSelectedFile(null);
+    setSecond(""); setAgent(false); setMessages([]); setChatId(null); setError(""); setSelectedFile(null);
     setEditingIdx(null); setSidebarOpen(false);
   }, [cancelActiveReply]);
 
@@ -259,7 +261,7 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
 
   const loadChat = (c) => {
     cancelActiveReply();
-    setAgent(false);
+    setSecond(""); setAgent(false);
     setSelectedFile(attached.includes(c.document) ? c.document : null);
     setMessages(c.messages.map((m) => ({ ...m, animate: false, streaming: false })));
     setChatId(c.id); setError(""); setSidebarOpen(false); setEditingIdx(null);
@@ -281,7 +283,7 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
     try {
       await api.delete("/documents", { params: { filename: name } });
       setAttached(files => files.filter(file => file !== name));
-      setSelectedFile(selected => selected === name ? null : selected);
+      setSecond(""); setSelectedFile(selected => selected === name ? null : selected);
     } catch (err) {
       setError(err.response?.data?.detail || "Could not delete the file.");
     } finally { setUploading(false); }
@@ -326,6 +328,7 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
         setAttached(old => [...new Set([...old, name])]);
       }, controller.signal);
       if (controller.signal.aborted) return;
+      if (results.length) setSecond("");
       if (results.length) setSelectedFile(results.length === 1 ? results[0] : null);
       if (errors.length) setError(t.uploadFailed + errors.join(" · "));
     } finally {
@@ -453,7 +456,8 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
       .slice(-8)
       .map((m) => ({ role: m.role, content: m.content.slice(0, 12000) }));
     const payload = { question: q, model, history, document: selectedFile, agent: agent && !guest,
-      follow_ups: true, preferences: hints, overview: q === defaultQuestion && Boolean(defaultQuestion) };
+      ...(agent && !guest && second && selectedFile ? { compare_with: second } : {}),
+      follow_ups: !second, preferences: hints, overview: q === defaultQuestion && Boolean(defaultQuestion) };
 
     try {
       let final;
@@ -716,6 +720,7 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
           </div>
 
           <div className="hidden md:block flex-1" />
+          {onAdmin && <AgentMetrics api={api} />}
           {onAdmin && <button className="text-sm underline" disabled={savePending || loading || uploading || !!saveError} onClick={onAdmin}>Admin</button>}
           <button className="text-sm underline" onClick={onPlans}>Plans</button>
           <button className="text-sm underline" disabled={leaving || savePending || loading || uploading} onClick={onExit}>{guest ? "Login" : "Logout"}</button>
@@ -885,15 +890,25 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
             {!guest && <div className="flex flex-wrap items-center justify-between gap-2 pb-2 text-xs">
               <span className="w-full sm:w-auto sm:flex-1 truncate text-ink/70">{selectedFile ? "Searching · " + selectedFile : attached.length ? "Search all files · tap a name to focus" : "Your documents"}</span>
               <button type="button" aria-pressed={agent} disabled={loading || uploading}
-                onClick={() => setAgent((on) => !on)}
+                onClick={() => { setSecond(""); setAgent((on) => !on); }}
                 className={`shrink-0 border px-3 py-2 rounded-xl font-semibold ${agent ? "border-brand text-brand bg-brand/10" : "border-ink/20"}`}>
                 Agent mode{agent ? " ✓" : ""}
               </button>
               <button className="shrink-0 border border-ink/20 px-3 py-2 rounded-xl font-semibold" onClick={() => setEstimates(true)}>BOQ &amp; Excel</button>
             </div>}
-            {!guest && agent && <p className="text-xs text-ink/75 pb-2">
-              Search files and calculate BOQ totals in up to 3 steps. May take longer.
-            </p>}
+            {!guest && agent && <div className="text-xs text-ink/75 pb-2">
+              {attached.length > 1 && selectedFile ? <label className="block">
+                Compare with
+                <select className="ml-2 max-w-[60%] rounded-lg border p-1 bg-transparent"
+                  value={second} disabled={loading || uploading} onChange={e => setSecond(e.target.value)}>
+                  <option value="">Off</option>
+                  {attached.filter(name => name !== selectedFile).map(name =>
+                    <option key={name} value={name}>{name}</option>)}
+                </select>
+              </label> : "Select a file to compare it with a second upload."}
+              <p>{second ? "Ask about one item. Compares source lines without chat history. Up to 3 model calls."
+                : "Search files and calculate BOQ totals in up to 3 steps."}</p>
+            </div>}
             {uploading && <div className="mb-2 text-xs text-ink" role="status">
               {queue.length ? <>
                 <div className="flex justify-between mb-1 font-semibold">
@@ -917,7 +932,7 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
                   <span key={name} className={`inline-flex items-center gap-1.5 text-[12px] glass-light border px-2.5 py-1 rounded-lg ${selectedFile === name ? "border-brand text-brand" : "border-ink/10 text-ink/70"}`}>
                     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><path d="M14 2v6h6"/></svg>
                     <button className="truncate max-w-[120px] md:max-w-[160px]" title={name} aria-pressed={selectedFile === name}
-                      onClick={() => setSelectedFile(selectedFile === name ? null : name)}>{name}</button>
+                      onClick={() => { setSecond(""); setSelectedFile(selectedFile === name ? null : name); }}>{name}</button>
                     <button onClick={() => removeAttached(name)} className="ml-0.5 text-ink/70 hover:text-brand transition" disabled={loading || uploading} aria-label={`Delete ${name}`} title="Delete file">
                       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M18 6L6 18M6 6l12 12"/></svg>
                     </button>

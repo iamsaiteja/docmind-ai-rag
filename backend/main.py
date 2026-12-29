@@ -23,6 +23,8 @@ from pydantic import BaseModel, Field
 from pypdf import PdfReader, PdfWriter
 
 import answer_options
+import governance
+from accounts import require_admin
 import backups
 import billing
 import estimates
@@ -109,6 +111,7 @@ class QuestionRequest(BaseModel):
     history: list[ChatMessage] = Field(default_factory=list, max_length=10)
     document: str | None = Field(default=None, max_length=120)
     agent: bool = False
+    compare_with: str | None = Field(default=None, min_length=1, max_length=120)
     follow_ups: bool = False
     overview: bool = False
     preferences: answer_options.Preferences | None = None
@@ -131,6 +134,9 @@ def get_collection():
 
 @lru_cache
 def load_collection():
+    if os.getenv('DOCMIND_VECTOR_STORE', 'chroma') == 'postgres':
+        from pg_store import Collection
+        return Collection(os.environ['DOCMIND_POSTGRES_DSN'])
     import chromadb
     return chromadb.PersistentClient(path=os.getenv('CHROMA_PATH', 'chroma_db')).get_or_create_collection(backups.COLLECTION)
 
@@ -357,7 +363,7 @@ def documents(session=Depends(require_account)):
     return {'files': sorted({item['source'] for item in stored['metadatas']})}
 
 
-def retrieve_context(question, owner, history=(), document=None):
+def retrieve_context(question, owner, history=(), document=None, *, full=False):
     collection = get_collection()
     where = {'owner': owner}
     overview = bool(OVERVIEW.search(question.strip()))
@@ -378,7 +384,7 @@ def retrieve_context(question, owner, history=(), document=None):
         bounded = entries
         if len(entries) > 16:
             bounded = entries[:4] + [entries[4 + i * (len(entries) - 5) // 11] for i in range(12)]
-        sources = [dict(source=m['source'], page=m.get('page'), snippet=d[:200]) for d, m in bounded]
+        sources = [dict(source=m['source'], page=m.get('page'), snippet=d if full else d[:200]) for d, m in bounded]
         return '\n\n'.join(f"[{m['source']}, page {m.get('page', 1)}]\n{d}" for d, m in bounded), sources
 
     count = len(collection.get(where=where, include=[])['ids'])
@@ -398,7 +404,7 @@ def retrieve_context(question, owner, history=(), document=None):
     if not entries:
         return None, []
     documents = [d for d, _ in entries]
-    sources = [dict(source=m['source'], page=m.get('page'), snippet=d[:200])
+    sources = [dict(source=m['source'], page=m.get('page'), snippet=d if full else d[:200])
                for d, m in entries]
     return '\n\n'.join(f"[{s['source']}, page {s['page']}]\n{d}" for d, s in zip(documents, sources)), sources
 
@@ -499,18 +505,42 @@ def agent_events(request, session):
     yield {'type': 'done'}
 
 
+@app.get('/admin/agent-metrics')
+def agent_metrics(session=Depends(require_admin)):
+    return governance.report()
+
+
 def agent_response(request, session, streaming):
     require_account(session)
+    if request.compare_with and (not request.document or request.document == request.compare_with):
+        raise HTTPException(422, 'Select two different files.')
     limit_questions(session)
     def events():
+        from time import monotonic
+        start = monotonic()
+        audit = {'usage': [], 'status': 'interrupted'}
+        model = request.model if request.model in ALLOWED_MODELS else VISUAL_MODEL
+        kind = 'compare' if request.compare_with else 'agent'
+        if request.compare_with and os.getenv('DOCMIND_REVIEW_PROVIDER') == 'azure':
+            model = 'azure'
         try:
+            if request.compare_with:
+                import review
+                yield from review.run(request, session['owner'], retrieve_context, generate, model, audit)
+                return
             source = agent_events(request, session)
             yield from (answer_options.separate_questions(source) if request.follow_ups else source)
         except Exception as error:
+            audit['status'] = 'error'
             logger.warning('Agent failed (%s)', type(error).__name__)
             if not streaming and isinstance(error, HTTPException):
                 raise
             yield {'type': 'error', 'message': 'Agent could not complete this request. Try regular chat.'}
+
+        else:
+            audit['status'] = 'complete'
+        finally:
+            governance.record(request.question, start, kind, model, audit['status'], audit['usage'])
 
     if streaming:
         return StreamingResponse(('data: ' + json.dumps(e, ensure_ascii=False) + '\n\n' for e in events()),
@@ -533,7 +563,7 @@ def agent_response(request, session, streaming):
 
 @app.post('/ask')
 def ask(request: QuestionRequest, session=Depends(require_session)):
-    if request.agent:
+    if request.agent or request.compare_with:
         return agent_response(request, session, streaming=False)
     limit_questions(session)
     context, sources = context_for(request, session)
@@ -554,7 +584,7 @@ def ask(request: QuestionRequest, session=Depends(require_session)):
 
 @app.post('/ask-stream')
 def ask_stream(request: QuestionRequest, session=Depends(require_session)):
-    if request.agent:
+    if request.agent or request.compare_with:
         return agent_response(request, session, streaming=True)
     limit_questions(session)
     context, sources = context_for(request, session)

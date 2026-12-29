@@ -13,6 +13,8 @@ Start with the [self-hosting guide](SELF_HOSTING.md) for the Compose setup, back
 
 ## Agent mode
 
+See [two-file comparisons and agent metrics](AGENT_REVIEW.md) for the comparison workflow, optional Azure inference, and PostgreSQL migration.
+
 Sign in and turn on **Agent mode** beside **BOQ & Excel**. Select one quote to restrict the search or leave the file selection empty to search your account. Try “Find the cement rate per bag in the quote and calculate the cost of 50 bags.” For arithmetic alone, try “50 bags at ₹400 each. What is the total?” Open **Agent activity** below the answer to check the searches and calculated totals. Starting or opening another chat switches the mode off.
 
 The optional `agent: true` field works on both `POST /ask` and `POST /ask-stream`. The JSON response includes `steps`. The stream adds `step` events with a `label` before the usual answer. Ordinary chat remains the default. Each agent request uses one question from the existing quota. LangGraph asks Gemini for up to three tool decisions and then requests a final answer when there is evidence. This can take longer and increase provider costs. Each decision may send recent chat context and earlier tool results to Gemini.
