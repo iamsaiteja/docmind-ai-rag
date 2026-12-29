@@ -39,7 +39,7 @@ const STRINGS = {
     sourcesLabel: "source", indexing: "Indexing…",
     uploadFile: "Upload PDF or image", voice: "Voice input",
     voiceNotSupported: "Voice not supported here (use Chrome)",
-    rateLimit: "Rate limit reached — wait about a minute and try again.",
+    rateLimit: "Request limit reached. Try again later.",
     uploadFailed: "Upload failed: ",
     you: "You", scrollDown: "Scroll to latest",
     typeMore: "Tip: Shift+Enter for newline · Ctrl+K new chat · Ctrl+B toggle sidebar",
@@ -69,7 +69,7 @@ const STRINGS = {
     sourcesLabel: "source", indexing: "Indexing avtundi…",
     uploadFile: "PDF leda image upload chey", voice: "Voice input",
     voiceNotSupported: "Voice support ledhu (Chrome vadu)",
-    rateLimit: "Rate limit ayyindi — oka nimisham wait chesi try chey.",
+    rateLimit: "Request limit ayyindi. Konchem sepu aagaka malli try chey.",
     uploadFailed: "Upload fail ayyindi: ",
     you: "Nuvvu", scrollDown: "Kindiki velludam",
     typeMore: "Tip: Shift+Enter new line · Ctrl+K kotha chat · Ctrl+B sidebar",
@@ -99,7 +99,7 @@ const STRINGS = {
     sourcesLabel: "source", indexing: "Indexing ho rahi hai…",
     uploadFile: "PDF ya image upload karo", voice: "Voice input",
     voiceNotSupported: "Voice support nahi hai (Chrome use karo)",
-    rateLimit: "Rate limit ho gayi — ek minute ruko aur try karo.",
+    rateLimit: "Request limit ho gayi. Thodi der baad phir try karo.",
     uploadFailed: "Upload fail: ",
     you: "Aap", scrollDown: "Neeche jaao",
     typeMore: "Tip: Shift+Enter new line · Ctrl+K nayi chat · Ctrl+B sidebar",
@@ -399,7 +399,7 @@ export default function App({ token, api, workspace, onExit, leaving, onPlans, o
             complete = true;
             break;
           } else if (data.type === "error") {
-            throw new Error(data.message || "stream error");
+            throw new Error(data.status ? String(data.status) : data.message || "stream error");
           }
         }
       }

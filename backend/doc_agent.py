@@ -1,5 +1,6 @@
 """A request-local, read-only LangGraph agent. No shared memory or file handles."""
 import json
+import provider_retry
 import re
 from decimal import Decimal, ROUND_HALF_UP
 from typing import TypedDict
@@ -76,7 +77,7 @@ def choose(models, model, prompt, observations):
         automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
         temperature=0, max_output_tokens=1024)
     data = json.dumps({'request': prompt, 'observations': observations}, ensure_ascii=False)
-    result = models.generate_content(model=model, contents=data, config=config)
+    result = provider_retry.call(lambda: models.generate_content(model=model, contents=data, config=config))
     calls = result.function_calls or []
     if not calls or any(c.name not in {fn.name for fn in functions} for c in calls):
         raise ValueError('Expected an allowed function')
