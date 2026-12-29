@@ -32,9 +32,14 @@ def test(page):
 
     def ask(text, pattern, source=False):
         box.fill(text)
-        with page.expect_response(
-            lambda r: r.url == API + "/ask-stream" and r.request.method == "POST"
-        ) as res:
+        with (
+            page.expect_request(
+                lambda req: req.url == API + "/chats" and req.method == "POST"
+            ) as saved,
+            page.expect_response(
+                lambda r: r.url == API + "/ask-stream" and r.request.method == "POST"
+            ) as res,
+        ):
             box.press("Enter")
         r = res.value
         print(
@@ -46,17 +51,16 @@ def test(page):
         if not r.ok:
             check(text, False)
             return
-        events = [
-            json.loads(x[6:]) for x in r.text().splitlines() if x.startswith("data: ")
-        ]
-        answer = "".join(e.get("text", "") for e in events)
-        refs = [s for e in events for s in e.get("sources", [])]
+        reply = saved.value.post_data_json["chats"][0]["messages"][-1]
+        answer = reply["content"]
+        refs = reply.get("sources", [])
+        print("STEPS", reply.get("steps", []))
         print("REPLY", answer[:180], "sources", len(refs))
         page.wait_for_timeout(900)
         check(
             text,
             bool(re.search(pattern, answer, re.I))
-            and events[-1]["type"] == "done"
+            and reply["role"] == "assistant"
             and bool(re.search(pattern, page.locator("body").inner_text(), re.I)),
         )
         if source:
