@@ -25,6 +25,20 @@ export function errorMessage(error) {
 }
 
 function AdminUsers({ api, close }) {
+  const [draft, setDraft] = useState("");
+  const [drafting, setDrafting] = useState(false);
+  async function draftCases() {
+    setDrafting(true);
+    setDraft("");
+    try {
+      const result = await api.post("/admin/qa-cases");
+      setDraft(result.data.cases);
+    } catch (err) {
+      setDraft(errorMessage(err));
+    } finally {
+      setDrafting(false);
+    }
+  }
   const [offset, setOffset] = useState(0);
   const [data, setData] = useState(null);
   const [activating, setActivating] = useState(null);
@@ -58,6 +72,14 @@ function AdminUsers({ api, close }) {
     <main className="min-h-screen bg-[#0b0a0d] p-6 text-white">
       <button className={button} onClick={close}>Back to DocMind</button>
       <h1 className="my-4 text-2xl font-bold">DocMind users</h1>
+      <section className="my-4 rounded-xl border border-white/20 p-4">
+        <h2 className="mb-2 font-semibold">QA test cases</h2>
+        <p className="mb-3 text-sm">Uses one question from your quota and sample data only. Review each draft before testing.</p>
+        <button className={button} disabled={drafting} onClick={draftCases}>
+          {drafting ? "Drafting…" : "Generate test cases with Gemini"}
+        </button>
+        <div aria-live="polite" className="mt-3 whitespace-pre-wrap break-words">{draft}</div>
+      </section>
       {error && <p role="alert">{error}</p>}
       {data && <>
         <p className="my-4">Registered accounts: {data.registered} · Active in the last 24 hours: {data.active_24h} · Guest sessions: {data.guest_sessions}</p>

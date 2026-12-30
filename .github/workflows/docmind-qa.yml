@@ -1,0 +1,74 @@
+name: DocMind QA
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      live:
+        description: Check deployed UI and spend two demo questions on Gemini
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test account isolation and case generation
+        run: |
+          pip install -r backend/requirements.txt pytest
+          (cd backend && python -m pytest tests/test_privacy.py tests/test_qa_cases.py -q)
+      - name: Exercise 100 local sessions
+        run: |
+          pip install locust==2.49.0
+          bash qa/load.sh
+      - name: Check retrieval and answer scorer
+        run: |
+          python -m venv /tmp/scoring
+          source /tmp/scoring/bin/activate
+          pip install ragas==0.4.4 'httpx[socks]'
+          python backend/evaluate_retrieval.py
+          python qa/answers.py
+      - name: Build React and exercise mobile and desktop controls
+        env:
+          CI: 'false'
+        run: |
+          pip install playwright
+          python -m playwright install --with-deps chromium
+          (cd frontend && npm ci && npm run build)
+          python -m http.server 3000 --directory frontend/build &
+          pid=$!
+          trap 'kill "$pid"' EXIT
+          curl --retry 8 --retry-connrefused -fsS http://localhost:3000/ >/dev/null
+          python qa/browser.py
+      - name: Check deployed demo
+        if: inputs.live
+        run: |
+          QA_URL=https://docmind-mocha.vercel.app python qa/browser.py
+          /tmp/scoring/bin/python qa/answers.py --live
+  report:
+    needs: checks
+    if: failure() && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    concurrency: docmind-qa-report
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const {owner,repo} = context.repo
+            const title = '[QA] DocMind checks failed'
+            const body = 'Review the first failing step and reproduce before classifying as a defect. [Run details](' + context.serverUrl + '/' + owner + '/' + repo + '/actions/runs/' + context.runId + ') for ' + context.sha
+            const issues = await github.paginate(github.rest.issues.listForRepo,{owner,repo,state:'open',per_page:100})
+            const issue = issues.find(i => !i.pull_request && i.title === title && i.user.login === 'github-actions[bot]')
+            if (issue) await github.rest.issues.createComment({owner,repo,issue_number:issue.number,body})
+            else await github.rest.issues.create({owner,repo,title,body})

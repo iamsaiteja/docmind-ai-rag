@@ -666,3 +666,25 @@ def ask_stream(request: QuestionRequest, session=Depends(require_session)):
 def generate_title(request: TitleRequest, session=Depends(require_session)):
     # A deterministic title avoids a second paid model call and prompt injection.
     return {'title': ' '.join(request.question.split()[:6])[:60]}
+
+
+@app.post('/admin/qa-cases')
+def draft_qa_cases(session=Depends(require_admin)):
+    """Generate review-only scenarios without reading any customer documents."""
+    limit_questions(session)
+    prompt = (
+        "Draft five distinct manual tests for DocMind. Return plain text only. "
+        "Give action, input and expected result for each. Cover a valid PDF with "
+        "'Cement costs INR 400 per bag' and a page citation, a renamed non-PDF, "
+        "an upload over 10 MiB, account isolation, and an unanswered question "
+        "in document-only mode. Use fictional examples. Do not run tests or give code."
+    )
+    try:
+        result = generate(prompt, VISUAL_MODEL)
+        cases = (result.text or '').strip()
+    except Exception as error:
+        code, message = provider_retry.failure(error, 'Test case generation')
+        raise HTTPException(code, message) from error
+    if not cases:
+        raise HTTPException(502, 'No test cases returned.')
+    return {'cases': cases[:6000]}
